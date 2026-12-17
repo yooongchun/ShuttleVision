@@ -1,11 +1,10 @@
 """TrackNetV3 ONNX inference on the same time base as vision.detect."""
 
 import time
-import hashlib
 import vision as v
 from vision import cv, np
 
-MODEL = v.ROOT / "models" / "tracknet3_cpu.onnx"
+MODEL = v.MODELS / "tracknet3_cpu.onnx"
 DIGEST = "402e5bff413ec48538eef1d8bb9ef80458756bc6a81ec006ce6f5f8bd716e3eb"
 W, H, N = 512, 288, 8
 
@@ -17,7 +16,7 @@ def rgb(frame):
 
 
 def background(path):
-    cap = cv.VideoCapture(str(path))
+    cap = v.capture(path)
     images = []
     try:
         n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
@@ -53,12 +52,9 @@ def peaks(heat, height):
 
 def infer(path, height, report):
     started = time.monotonic()
-    with MODEL.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != DIGEST:
-            raise ValueError("TrackNet 权重校验失败")
-    net = cv.dnn.readNetFromONNX(str(MODEL))
+    net = v.load_net(MODEL, DIGEST)
     bg = background(path)
-    cap = cv.VideoCapture(str(path))
+    cap = v.capture(path)
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
     old = cv.getNumThreads()
     buf = np.zeros((1, 32, H, W), np.float32)
@@ -135,7 +131,7 @@ def new_tracks(raw, cuts):
 
 def refine(path, model, classic):
     """Refine moving streaks in the replay, not the 512x288 heatmap."""
-    cap = cv.VideoCapture(str(path))
+    cap = v.capture(path)
     scale = cap.get(cv.CAP_PROP_FRAME_WIDTH) / 1280
     try:
         for f in range(max(model, default=-1) + 1):

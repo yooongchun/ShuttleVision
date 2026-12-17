@@ -2,28 +2,30 @@
 
 本地导入 MP4，提取对抗回合，查看羽毛球轨迹、落点分区、比分与同步 3D 回放。支持选装 TrackNetV3 和 YOLOv8n-Pose。分析不需要云端 API；仓库不包含视频、分析记录或模型权重。
 
-## 快速开始
+## 三平台快速开始
 
-使用 Python 3.11+、带 `libx264` 和 AAC 编码器的 FFmpeg，以及现代浏览器。将 `ffmpeg` 放在 PATH 中。Windows 已做本机测试；macOS 和 Ubuntu 的命令为安装指引，尚未实机验证。
+使用 64 位 Python 3.10–3.14（推荐 3.12）、支持 H.264/AAC 的浏览器和可写的项目目录。首次执行 `--setup` 创建项目独立的 `.venv`，安装依赖并自动自检；不会安装系统软件或自动下载 AI 权重。安装需要网络或本地 pip 包源。之后日常分析可离线运行。
 
-**Windows（PowerShell）**
+| 平台 | 首次安装（在仓库目录中） | 日常启动 | 环境自检 |
+| --- | --- | --- | --- |
+| Windows PowerShell | `.\Start.cmd --setup` | 双击 `Start.cmd` | `.\Start.cmd --check` |
+| macOS 终端 | `./Start.command --setup` | 双击 `Start.command` 或终端运行 | `./Start.command --check` |
+| Ubuntu 终端 | `./start.sh --setup` | `./start.sh` | `./start.sh --check` |
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\Start.cmd
-```
+- **Windows**：安装 Python 时启用 Python Launcher 或配置 PATH。若已有可用的本机环境，可先执行自检，不必重复安装。
+- **macOS**：建议使用与本机架构匹配的 Python，例如 Homebrew `brew install python@3.12`。若 Finder 找不到它，在终端执行 `SHUTTLE_PYTHON="$(brew --prefix python@3.12)/bin/python3.12" ./Start.command --setup`。
+- **Ubuntu 22.04 / 24.04**：先执行 `sudo apt update && sudo apt install python3 python3-venv`。无桌面时自动跳过打开浏览器，仍仅监听本机回环地址。
+- 解压 ZIP 丢失执行权限时用 `chmod +x start.sh Start.command`，或用 `sh start.sh --setup`。如果 Windows 和 Unix 间复制了源码，不要复用另一平台的虚拟环境或本机工具。
 
-**macOS / Ubuntu**（先分别使用 `brew install ffmpeg` 或 `sudo apt install ffmpeg python3-venv` 安装系统依赖）
+默认打开 <http://127.0.0.1:8765/>。三种脚本都支持 `--no-browser` 和 `--port 8766`，运行时保持终端开启，按 Ctrl+C 停止。也可使用已准备好依赖的解释器直接运行 `python -I launch.py --check` 和 `python -I launch.py`。
 
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements.txt
-python -I server.py
-```
+### 自检与迁移
 
-浏览器访问 <http://127.0.0.1:8765/>。`--no-browser` 禁止自动打开浏览器，环境变量 `SHUTTLE_PORT` 指定端口。只监听本机回环地址，不要暴露到公网。运行时保持终端开启，按 Ctrl+C 停止。
+- 自检在临时目录创建带音频的短片，验证 H.264 / AAC 编码和 MP4 解码；对已安装的模型校验 SHA-256 并实际运行一次 CPU 推理。未安装模型不妨碍快速分析和已保存结果回放。
+- FFmpeg 按 `SHUTTLE_FFMPEG` 完整路径、`local.json` 的 `ffmpeg`、工具目录、PATH、macOS Homebrew、`imageio-ffmpeg` 的顺序查找。若系统版本缺少 libx264 或 AAC，可另装完整版（`brew install ffmpeg` 或 `sudo apt install ffmpeg`），并显式指定路径。
+- 停止服务后，复制 `data/` 和 `models/` 即可迁移比赛及模型。不要复制 `.venv/`、`local.json` 和旧平台二进制文件。已有分析结果无需重新推理。可用 `SHUTTLE_DATA`、`SHUTTLE_MODELS` 指定其他目录；相对路径以仓库根目录为准。
+- `SHUTTLE_PYTHON` 指定首次安装使用的 Python 可执行文件；已有 `.venv` 优先。`SHUTTLE_PORT` 指定端口，命令行 `--port` 优先。只提供本机服务，不要直接暴露到公网。
+- [三平台测试工作流](.github/workflows/platforms.yml) 在推送和 PR 时测试启动、自检、视频导入、分段读取和两类导出，不依赖私人录像或模型。CI 不验证真实模型或图形界面；硬件加速不在本版本范围内。
 
 ## 使用流程
 
@@ -37,7 +39,7 @@ python -I server.py
 
 ## 可选模型
 
-请先核对对应模型的许可条款。以下路径相对于仓库根目录，首次使用手动创建目录。模型加载前校验 SHA-256；不要用其他权重覆盖同名文件。
+请先核对对应模型的许可条款。首次使用手动创建对应目录，配置完运行 `--check` 验证。下面命令里的 `python` 指项目的 `.venv/bin/python`（Windows 为 `.venv\Scripts\python.exe`）。若已有 Windows 版的模型文件，可直接复制，不需要再次转换。模型加载前校验 SHA-256；不要用其他权重覆盖同名文件。
 
 ### TrackNetV3
 

@@ -1,29 +1,45 @@
 """Local shuttle analysis. All video times refer to the normalized playback file."""
 
-from pathlib import Path
 import os
 import sys
 import subprocess
 import json
 import math
-import shutil
+import hashlib
 
-ROOT = Path(__file__).resolve().parent
-CONFIG = ROOT / "local.json"
-LOCAL = json.loads(CONFIG.read_text(encoding="utf8")) if CONFIG.is_file() else {}
-WORK = ROOT / os.environ.get("RALLY_TOOLS", LOCAL.get("tools", "tools"))
-sys.path.append(str(WORK / "opencv"))
+from runtime_paths import DATA, LOCAL, ROOT, WORK, MODELS as MODELS, find_ffmpeg
+
+if (WORK / "opencv").is_dir():
+    sys.path.append(str(WORK / "opencv"))
 import cv2 as cv
 import numpy as np
 from scipy.signal import find_peaks
 
-BUNDLED_FF = WORK / "encoder" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-FF = str(BUNDLED_FF) if BUNDLED_FF.is_file() else shutil.which("ffmpeg")
-DATA = ROOT / "data"
-DATA.mkdir(exist_ok=True)
+FF = find_ffmpeg()
+DATA.mkdir(parents=True, exist_ok=True)
 CALIBRATIONS = LOCAL.get("calibrations", {})
 FPS = 30
 cv.setNumThreads(2)
+
+
+def load_net(path, digest):
+    # OpenCV's native path handling differs across systems, especially on Windows.
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError(f"{path.name} 权重校验失败")
+    return cv.dnn.readNetFromONNX(np.frombuffer(payload, dtype=np.uint8))
+
+
+def capture(path):
+    # Prefer a consistent MP4 time base; fall back to the native backend if needed.
+    cap = cv.VideoCapture(str(path), cv.CAP_FFMPEG)
+    if not cap.isOpened():
+        cap.release()
+        cap = cv.VideoCapture(str(path))
+    if not cap.isOpened():
+        cap.release()
+        raise ValueError("OpenCV 无法打开回放，请检查视频解码支持和目录权限")
+    return cap
 
 
 def save(path, data):
@@ -224,7 +240,7 @@ def flights(keep):
 
 
 def detect(path, report):
-    cap = cv.VideoCapture(str(path))
+    cap = capture(path)
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
     h = int(cap.get(cv.CAP_PROP_FRAME_HEIGHT))
     w = int(cap.get(cv.CAP_PROP_FRAME_WIDTH))

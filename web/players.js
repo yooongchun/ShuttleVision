@@ -37,8 +37,8 @@ function syncPose() {
     new Option(`挥拍候选 · ${swingList.length} 次`, ''),
     ...swingList.map(([f, s]) => new Option(`${s ? 'B 远场' : 'A 近场'}　${clock(f / 30)}`, f)),
   );
-  $('runPose').disabled = !data.corners;
-  $('runPose').textContent = pose ? '重算姿态' : '分析单打姿态';
+  $('runPose').disabled = !data.corners || !canPose;
+  $('runPose').textContent = !canPose ? '未安装姿态模型' : pose ? '重算姿态' : '分析单打姿态';
   $('poseNote').textContent = pose
     ? `单打 · ${pose.model}　近场 A ${tracks[0].size} 帧 / 远场 B ${tracks[1].size} 帧（含短时插值）　·　球拍方向、击球时刻与单目深度为估算。`
     : !data.corners
@@ -73,7 +73,7 @@ function initPlayers() {
     video.pause();
     if (
       !confirm(
-        '按近、远半场各追踪一名球员。CPU 逐帧分析约需视频时长的 6 倍。完成后更新本场姿态，不改动比分和轨迹。继续？',
+        '按近、远半场各追踪一名球员。CPU 分析可能需要较长时间，请保持服务运行。完成后更新本场姿态，不改动比分和轨迹。继续？',
       )
     )
       return;

@@ -59,13 +59,14 @@ async function run(task) {
   }
 }
 let canEnhance = false,
+  canPose = false,
   baselineMap,
   sourceMap,
   compare = false;
 async function init(target) {
-  canEnhance = await api('engines')
-    .then((r) => r.tracknet)
-    .catch(() => false);
+  const engines = await api('engines').catch(() => ({}));
+  canEnhance = Boolean(engines.tracknet);
+  canPose = Boolean(engines.pose);
   const list = await api('api');
   $('library').replaceChildren(...list.map((q) => new Option(q.name, q.id)));
   $('empty').hidden = !!list.length;
@@ -120,7 +121,7 @@ $('file').onchange = () => {
   if (!canEnhance) return upload('opencv');
   $('formTitle').textContent = '选择本地追踪方式';
   $('fields').innerHTML =
-    '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select><p>精细模式使用本机 CPU，1 分钟视频实测约需 5 分钟推理。可先快速分析，再单独生成增强副本。</p>';
+    '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select><p>精细模式使用本机 CPU，耗时取决于设备性能。可先快速分析，再单独生成增强副本。</p>';
   $('form').returnValue = '';
   $('form').onclose = () => {
     if ($('form').returnValue === 'apply') upload($('engine').value);
@@ -131,7 +132,7 @@ $('enhance').onclick = () => {
   video.pause();
   if (
     confirm(
-      '另存 TrackNet 增强副本，保留当前比分、回合区间和落点。每分钟视频约需 5 分钟推理。现在开始？',
+      '另存 TrackNet 增强副本，保留当前比分、回合区间和落点。分析期间请保持本地服务运行。现在开始？',
     )
   )
     run(async () => {
@@ -148,7 +149,7 @@ function trackerUI() {
     ? `候选帧 ${t.baseFrames} → ${data.points.length}　·　模型推理 ${Math.round(t.seconds)} 秒`
     : canEnhance
       ? '本地分析 · 增强副本不改原记录'
-      : '服务未启用模型，请重启新版 Start.cmd';
+      : '未安装 TrackNet 模型 · 可用 OpenCV 快速分析';
   baselineMap = new Map((data.baseline || []).map((p) => [p[0], p]));
   sourceMap = new Map((t?.sources || []).map((p) => [p[0], p]));
   compare = false;
@@ -415,17 +416,25 @@ function toggle() {
 $('play').onclick = toggle;
 video.onplay = () => ($('play').textContent = 'Ⅱ');
 video.onpause = () => ($('play').textContent = '▶');
-video.onerror = () => notify('浏览器无法解码回放，请使用 Chrome 或 Edge');
+video.onerror = () => notify('无法解码回放，请检查浏览器是否支持 H.264/AAC 格式的 MP4');
 $('speed').onchange = (e) => (video.playbackRate = +e.target.value);
 for (let k of ['only', 'loop', 'tail'])
   $(k).onclick = () => {
     $(k).classList.toggle('on');
     dirty = true;
   };
-$('full').onclick = () =>
-  document.fullscreenElement
-    ? document.exitFullscreen()
-    : document.querySelector('.maincard').requestFullscreen();
+$('full').onclick = async () => {
+  const card = document.querySelector('.maincard');
+  try {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else {
+      await (card.requestFullscreen || card.webkitRequestFullscreen).call(card);
+    }
+  } catch {
+    notify('浏览器未允许全屏，可直接使用窗口播放');
+  }
+};
 function render() {
   requestAnimationFrame(render);
   if (!data) return;

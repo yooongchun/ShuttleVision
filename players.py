@@ -1,12 +1,11 @@
 """Single-court singles pose tracking. Coordinates refer to the 1280-wide replay."""
 
-import hashlib
 import math
 import time
 import vision as v
 from vision import cv, np
 
-MODEL = v.ROOT / "models/yolov8n-pose/model.onnx"
+MODEL = v.MODELS / "yolov8n-pose/model.onnx"
 SHA = "04f6d2416266f2aba6c5ba8b26de33ed9eba3279f972ac02e33f9f1366547586"
 
 
@@ -89,11 +88,8 @@ def zoom_detect(net, frame, region):
 
 
 def infer(path, report, region=None, zoom_only=False):
-    with MODEL.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != SHA:
-            raise ValueError("人体模型校验失败")
-    net = cv.dnn.readNetFromONNX(str(MODEL))
-    cap = cv.VideoCapture(str(path))
+    net = v.load_net(MODEL, SHA)
+    cap = v.capture(path)
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
     old = cv.getNumThreads()
     start = time.monotonic()

@@ -41,7 +41,7 @@ def trail(image, points, frame, start):
 
 
 def encode(src, dest, info):
-    cap = cv.VideoCapture(str(src))
+    cap = v.capture(src)
     w, h = map(int, [cap.get(3), cap.get(4)])
     if not w or not h:
         raise ValueError("回放不可用")

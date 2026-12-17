@@ -1,0 +1,55 @@
+name: Desktop compatibility
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: '3.12'
+          - os: macos-latest
+            python: '3.12'
+          - os: ubuntu-24.04
+            python: '3.12'
+          - os: ubuntu-22.04
+            python: '3.10'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Windows launcher and tests
+        if: runner.os == 'Windows'
+        env:
+          SHUTTLE_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          .\Start.cmd --setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\Start.cmd --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -I -X utf8 -m unittest discover -s tests -v
+      - name: macOS and Ubuntu launchers and tests
+        if: runner.os != 'Windows'
+        env:
+          SHUTTLE_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then launcher=./Start.command; else launcher=./start.sh; fi
+          "$launcher" --setup
+          "$launcher" --check
+          .venv/bin/python -I -m unittest discover -s tests -v
+      - name: Browser script syntax
+        shell: bash
+        run: for file in web/*.js; do node --check "$file" || exit 1; done

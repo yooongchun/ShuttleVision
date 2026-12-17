@@ -5,7 +5,8 @@ import hashlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vision import WORK, ROOT, np
+from runtime_paths import WORK, MODELS
+import numpy as np
 
 sys.path.append(str(WORK / "pose/pylibs"))
 import onnx
@@ -40,8 +41,8 @@ del g.node[:]
 g.node.extend(nodes)
 del g.value_info[:]
 onnx.checker.check_model(m)
-out = ROOT / "models" / "tracknet3_cpu.onnx"
-out.parent.mkdir(exist_ok=True)
+out = MODELS / "tracknet3_cpu.onnx"
+out.parent.mkdir(parents=True, exist_ok=True)
 from tracknet import DIGEST
 
 payload = m.SerializeToString()

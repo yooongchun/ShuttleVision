@@ -1,6 +1,7 @@
 # Private matches, model weights and local validation artifacts
 /data/
 /models/
+/tools/
 /checks/
 /local.json
 /README.local.md

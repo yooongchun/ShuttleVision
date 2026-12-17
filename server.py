@@ -6,7 +6,7 @@ import threading
 import webbrowser
 import json
 import re
-import hashlib
+import argparse
 import uuid
 import traceback
 from pathlib import Path
@@ -15,9 +15,10 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vision as v
+from runtime_paths import sha256_file
 
 WEB = v.ROOT / "web"
-PORT = int(os.getenv("SHUTTLE_PORT", "8765"))
+PORT = 8765
 HOST = f"127.0.0.1:{PORT}"
 status = {}
 lock = threading.Lock()
@@ -68,8 +69,7 @@ def analyse(d, name, engine="opencv", source=None):
                 shutil.copyfile(source / "video.mp4", dest)
             else:
                 report(2, "生成 30 fps 本地回放副本")
-                with src.open("rb") as f:
-                    sha = hashlib.file_digest(f, "sha256").hexdigest()
+                sha = sha256_file(src)
                 v.normalize(src, dest)
                 report(23, "检测运动目标")
                 progress = (
@@ -217,13 +217,21 @@ class Handler(BaseHTTPRequestHandler):
         end = size - 1
         rg = self.headers.get("Range")
         if rg:
-            m = re.fullmatch(r"bytes=(\d+)-(\d*)", rg)
-            if not m:
-                return self.send_error(416)
-            start = int(m[1])
-            end = min(end, int(m[2] or end))
+            # Safari probes the first bytes and may seek relative to the end.
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", rg)
+            if m and m[1]:
+                start = int(m[1])
+                end = min(end, int(m[2] or end))
+            elif m and m[2]:
+                start = max(0, size - int(m[2]))
+            else:
+                start = size
             if start > end:
-                return self.send_error(416)
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         self.send_response(206 if rg else 200)
         if rg:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -247,6 +255,8 @@ class Handler(BaseHTTPRequestHandler):
         left = end - start + 1
         self.send_header("Content-Length", str(left))
         self.end_headers()
+        if self.command == "HEAD":
+            return
         with p.open("rb") as f:
             f.seek(start)
             while left:
@@ -255,6 +265,15 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(block)
                 left -= len(block)
+
+    def do_HEAD(self):
+        path = urlsplit(self.path).path
+        if self.headers.get("Host") != HOST:
+            return self.send_error(403)
+        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|rallies|highlight)\.mp4", path)
+        if not match:
+            return self.send_error(404)
+        self.file(v.DATA / match[1] / (match[2] + ".mp4"))
 
     def do_GET(self):
         self.route(False)
@@ -366,16 +385,35 @@ class Handler(BaseHTTPRequestHandler):
             self.send({"error": str(e)[:220]}, 400)
 
 
-if __name__ == "__main__":
+def main(args=None):
+    global PORT, HOST
+    if args is None:
+        parser = argparse.ArgumentParser(description="ShuttleVision local review server")
+        parser.add_argument(
+            "--no-browser", action="store_true", help="Run without opening a browser"
+        )
+        parser.add_argument("--port", type=int, default=os.getenv("SHUTTLE_PORT", "8765"))
+        args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        raise SystemExit("Port must be in 1..65535")
+    PORT = args.port
+    HOST = f"127.0.0.1:{PORT}"
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    except OSError:
-        print("Port unavailable:", PORT)
-        raise
+    except OSError as exc:
+        raise SystemExit(f"{HOST} unavailable: {exc}. Try --port 8766") from exc
     print("ShuttleVision: http://" + HOST, "  Ctrl+C to stop", flush=True)
-    if "--no-browser" not in sys.argv:
-        webbrowser.open("http://" + HOST)
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        httpd.server_close()
+    headless = sys.platform.startswith("linux") and not (
+        os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")
+    )
+    with httpd:
+        if not (args.no_browser or headless):
+            threading.Thread(target=webbrowser.open, args=("http://" + HOST,), daemon=True).start()
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
