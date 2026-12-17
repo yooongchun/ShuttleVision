@@ -1,0 +1,454 @@
+"""Local shuttle analysis. All video times refer to the normalized playback file."""
+
+from pathlib import Path
+import os
+import sys
+import subprocess
+import json
+import math
+import shutil
+
+ROOT = Path(__file__).resolve().parent
+CONFIG = ROOT / "local.json"
+LOCAL = json.loads(CONFIG.read_text(encoding="utf8")) if CONFIG.is_file() else {}
+WORK = ROOT / os.environ.get("RALLY_TOOLS", LOCAL.get("tools", "tools"))
+sys.path.append(str(WORK / "opencv"))
+import cv2 as cv
+import numpy as np
+from scipy.signal import find_peaks
+
+BUNDLED_FF = WORK / "encoder" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+FF = str(BUNDLED_FF) if BUNDLED_FF.is_file() else shutil.which("ffmpeg")
+DATA = ROOT / "data"
+DATA.mkdir(exist_ok=True)
+CALIBRATIONS = LOCAL.get("calibrations", {})
+FPS = 30
+cv.setNumThreads(2)
+
+
+def save(path, data):
+    tmp = path.with_suffix(".writing")
+    tmp.write_text(
+        json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        encoding="utf8",
+    )
+    tmp.replace(path)
+
+
+def ff(args):
+    if not FF:
+        raise RuntimeError("未找到 FFmpeg")
+    return subprocess.run(
+        [FF, "-nostdin", "-hide_banner", "-v", "error", "-y", *map(str, args)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+    ).stdout
+
+
+def normalize(src, dest):
+    ff(
+        [
+            "-protocol_whitelist",
+            "file,pipe",
+            "-f",
+            "mov",
+            "-i",
+            src,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "16",
+            "-threads",
+            "4",
+            "-g",
+            "30",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+            dest,
+        ]
+    )
+
+
+def transients(path):
+    try:
+        raw = ff(["-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])
+    except subprocess.CalledProcessError:
+        return []
+    s = np.diff(np.frombuffer(raw, dtype="<i2").astype(np.float32))
+    if len(s) < 3200:
+        return []
+    amp = np.sqrt((s[: len(s) // 160 * 160].reshape(-1, 160) ** 2).mean(1) + 1)
+    local = np.convolve(amp, np.ones(101) / 101, "same")[: len(amp)]
+    peaks, _ = find_peaks(amp / (local + 1), height=2.8, distance=20, prominence=1.5)
+    return (peaks / 100).tolist()
+
+
+def candidates(prev, img, nxt):
+    # A flying shuttle is a small local maximum that changes against both neighbours.
+    h, w = img.shape
+    motion = cv.subtract(img, cv.max(prev, nxt))
+    if cv.countNonZero(cv.threshold(motion, 24, 255, cv.THRESH_BINARY)[1]) > 0.025 * w * h:
+        return [], True
+    high = cv.subtract(img, cv.blur(img, (19, 19)))
+    mask = (motion > 15) & (high > 17) & (img > 102)
+    contours, _ = cv.findContours(mask.astype("uint8"), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    pts = []
+    for c in contours:
+        x, y, a, b = cv.boundingRect(c)
+        if (
+            min(a, b) < 2
+            or max(a, b) > 32
+            or a * b < 6
+            or a * b > 390
+            or x < 4
+            or y < 4
+            or x + a > w - 4
+            or y + b > h - 4
+        ):
+            continue
+        patch = motion[y : y + b, x : x + a]
+        strength = float(patch.max())
+        if strength < 26:
+            continue
+        # Suppress isolated bright parts of larger moving objects (shoes, shirts).
+        r = motion[max(0, y - 9) : y + b + 9, max(0, x - 9) : x + a + 9]
+        outside = np.count_nonzero(r > 22) - np.count_nonzero(patch > 22)
+        q = min(1.35, strength / 85) * min(1, a * b / 15) * math.exp(-outside / 52)
+        if q > 0.13:
+            pts.append((q, (x + a * 0.5) * 1280 / w, (y + b * 0.5) * 1280 / w))
+    return sorted(pts, reverse=True)[:22], False
+
+
+def link(frames):
+    """Build short tracks with a constant velocity predictor; never bridge long gaps."""
+    active = []
+    keep = []
+    for i, pts in enumerate(frames + [None]):
+        still = []
+        for tr in active:
+            if pts is not None and i - tr[-1][0] <= 3:
+                still.append(tr)
+                continue
+            if len(tr) < 4:
+                continue
+            a = np.array(tr)
+            length = np.linalg.norm(np.ptp(a[:, 1:3], axis=0))
+            speed = np.linalg.norm(np.diff(a[:, 1:3], axis=0), axis=1) / np.diff(a[:, 0])
+            if length > 40 and np.median(speed) > 3.6 and a[:, 3].mean() > 0.24:
+                keep.append(tr)
+        active = still
+        if not pts:
+            continue
+        taken = set()
+        used = set()
+        pairs = []
+        for k, tr in enumerate(active):
+            f, x, y, q = tr[-1]
+            dt = i - f
+            if len(tr) > 1:
+                g, u, v, _ = tr[-2]
+                vx = (x - u) / (f - g)
+                vy = (y - v) / (f - g)
+                tol = (7 + 0.27 * math.hypot(vx, vy)) * dt
+            else:
+                vx = vy = 0
+                tol = 145 * dt
+            for j, (p, a, b) in enumerate(pts):
+                d = math.hypot(a - x - vx * dt, b - y - vy * dt)
+                if d > tol or math.hypot(a - x, b - y) < 1.7:
+                    continue
+                cost = d / tol + 0.16 * dt - 0.23 * p + (0.96 if len(tr) == 1 else 0)
+                pairs.append((cost, k, j))
+        for _, k, j in sorted(pairs):
+            if k in used or j in taken:
+                continue
+            used.add(k)
+            taken.add(j)
+            q, x, y = pts[j]
+            active[k].append((i, x, y, q))
+        for j, (q, x, y) in enumerate(pts):
+            if j not in taken:
+                active.append([(i, x, y, q)])
+    # At most one observation per frame, favour long, coherent flights over local clutter.
+    if os.getenv("VISION_QA"):
+        save(ROOT / "checks" / "tracks.json", keep)
+    return flights(keep)
+
+
+def flights(keep):
+    # Reject tracks of shoes and jerseys: an airborne target should have smooth
+    # velocity, significant displacement and very little local foreground clutter.
+    chosen = []
+    for tr in keep:
+        a = np.array(tr)
+        f, x, y, q = a.T
+        vel = np.diff(a[:, 1:3], axis=0) / np.diff(f)[:, None]
+        jerk = np.median(np.linalg.norm(np.diff(vel, axis=0), axis=1))
+        span = np.hypot(np.ptp(x), np.ptp(y))
+        speed = np.median(np.linalg.norm(vel, axis=1))
+        if (
+            len(a) < 5
+            or span < 85
+            or speed < 5
+            or jerk > max(2.65, speed * 0.21)
+            or q.mean() < 0.58
+        ):
+            continue
+        if min(y) > 285 and (min(y) > 370 or speed < 14 or jerk > 2.1):
+            continue
+        if min(y) > 205 and (np.ptp(y) < 55 or q.mean() < 0.85):
+            continue
+        if np.max(np.linalg.norm(vel, axis=1)) > 215:
+            continue
+        rank = q.mean() * min(16, len(a)) * min(1, span / 165) / (1 + jerk * 0.25)
+        if rank > 1.3:
+            chosen.append((rank, tr))
+    best = {}
+    for idx, (_, tr) in enumerate(sorted(chosen, reverse=True)):
+        for i, x, y, q in tr:
+            best.setdefault(i, [i, round(x, 1), round(y, 1), idx])
+    return [best[i] for i in sorted(best)]
+
+
+def detect(path, report):
+    cap = cv.VideoCapture(str(path))
+    n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+    h = int(cap.get(cv.CAP_PROP_FRAME_HEIGHT))
+    w = int(cap.get(cv.CAP_PROP_FRAME_WIDTH))
+    if not cap.isOpened() or not w:
+        raise ValueError("无法解码此视频")
+    prev = img = None
+    frames = [[]]
+    cuts = []
+    last = None
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+        thumb = cv.resize(gray, (96, 54), interpolation=cv.INTER_AREA)
+        if last is not None and cv.mean(cv.absdiff(thumb, last))[0] > 13:
+            cuts.append(len(frames))
+        last = thumb
+        if prev is not None:
+            pts, cut = candidates(prev, img, gray)
+            frames.append(None if cut else pts)
+            if cut:
+                cuts.append(len(frames) - 1)
+        prev, img = img, gray
+        if len(frames) % 30 == 0:
+            report(
+                23 + int(65 * len(frames) / max(1, n)),
+                "追踪球影 · %.0f / %.0f 秒" % (len(frames) / 30, n / 30),
+            )
+    cap.release()
+    if len(frames) < 6:
+        raise ValueError("视频太短")
+    return dict(
+        width=1280,
+        height=h * 1280 / w,
+        duration=round((len(frames) + 1) / 30, 4),
+        fps=FPS,
+        points=link(frames),
+        cuts=sorted(set(cuts)),
+        audio=transients(path),
+    )
+
+
+# Far left, far right, near right, near left in court coordinates (metres).
+COURT = [[-3.05, 6.7], [3.05, 6.7], [3.05, -6.7], [-3.05, -6.7]]
+
+
+def geometry(corners, height):
+    H = cv.getPerspectiveTransform(np.float32(COURT), np.float32(corners))
+    if (
+        not cv.isContourConvex(np.float32(corners))
+        or abs(cv.contourArea(np.float32(corners))) < 12000
+    ):
+        raise ValueError("请按提示顺序标定四个角，避免交叉或重合")
+    # Intrinsics: square pixels, principal point near image centre. Estimate focal
+    # length from orthogonality of ground directions, fallback for frontal views.
+    T = np.array([[1, 0, -640], [0, 1, -height / 2], [0, 0, 1.0]])
+    u, v, _ = (T @ H).T
+    f2 = -np.dot(u[:2], v[:2]) / (u[2] * v[2] + 1e-12)
+    f = math.sqrt(f2) if 450**2 < f2 < 3500**2 else 1200
+    K = np.array([[f, 0, 640], [0, f, height / 2], [0, 0, 1]])
+    a, b, c = np.linalg.solve(K, H).T
+    z = np.cross(a, b)
+    z *= math.sqrt(np.linalg.norm(a) * np.linalg.norm(b)) / np.linalg.norm(z)
+    if (K @ z)[1] - height / 2 * z[2] > 0:
+        z = -z
+    return H, K @ z
+
+
+def on_floor(H, x, y):
+    p = np.linalg.solve(H, [x, y, 1])
+    return (p[:2] / p[2]).round(3).tolist()
+
+
+def reconstruct(info, corners):
+    """Regularized single-view fit, not measured 3-D. Integrate gravity + drag."""
+    from scipy.optimize import least_squares
+
+    H, z = geometry(corners, info["height"])
+    result = []
+    groups = {}
+    for p in info["points"]:
+        groups.setdefault(p[3], []).append(p[:3])
+    for track in groups.values():
+        if len(track) < 5:
+            continue
+        a = np.array(track)
+        t = (a[:, 0] - a[0, 0]) / FPS
+        if max(np.diff(t)) > 0.14:
+            continue
+
+        # Analytic approximation of velocity decay along the initial direction.
+        # Fit with fixed drag; approximate gravity drop with a separate time term.
+        def flight(p):
+            speed = np.linalg.norm(p[3:])
+            k = 0.2 * speed + 1e-6
+            xyz = p[:3] + np.log1p(k * t[:, None]) / k * p[3:]
+            xyz[:, 2] -= 4.4 * t * t
+            return xyz
+
+        def residual(p):
+            xyz = flight(p)
+            x, y, h = xyz.T
+            proj = xyz[:, :2] @ H[:, :2].T + H[:, 2] + h[:, None] * z
+            uv = proj[:, :2] / np.maximum(0.08, proj[:, 2:])
+            prior = np.r_[
+                np.maximum(abs(x) - 3.25, 0),
+                np.maximum(abs(y) - 6.9, 0),
+                np.minimum(h, 0) * 3,
+                np.maximum(h - 9, 0),
+                np.maximum(1.5 - h, 0) * np.exp(-abs(y) * 2),
+            ]
+            return np.r_[((uv - a[:, 1:]) / 6).ravel(), prior * 2, p[3:] / 35, (h.mean() - 2.5) / 2]
+
+        # Try both travel directions: lateral motion alone does not determine depth.
+        fits = [least_squares(residual, [0, -2 * s, 2, 0, 10 * s, 2], max_nfev=26) for s in (-1, 1)]
+        fit = min(fits, key=lambda r: r.cost)
+        xyz = flight(fit.x)
+        if (
+            np.sqrt(np.mean(fit.fun[: 2 * len(t)] ** 2)) > 4
+            or abs(xyz[:, 0]).max() > 5
+            or abs(xyz[:, 1]).max() > 9
+            or xyz[:, 2].min() < -0.6
+        ):
+            continue
+        for r, p in zip(track, xyz):
+            result.append([r[0], *p.round(3).tolist()])
+    return sorted(result)
+
+
+def segment(info):
+    pts = info["points"]
+    cuts = info["cuts"]
+    audio = np.array(info["audio"]) * FPS
+    groups = []
+    prev = -999
+    for p in pts:
+        f = p[0]
+        gap = f - prev
+        if gap > 48:
+            bridge = np.count_nonzero((audio > prev) & (audio < f)) >= 1
+        else:
+            bridge = True
+        # A high clear often leaves the frame. Do not split while it re-enters
+        # from above and there are supporting audio events in the gap.
+        high_return = (
+            groups and groups[-1][-1][2] < 0.37 * info["height"] and p[2] < 0.15 * info["height"]
+        )
+        if (
+            not groups
+            or gap > (85 if high_return else 66)
+            or not bridge
+            or (gap > 3 and any(prev < c <= f for c in cuts))
+        ):
+            groups.append([])
+        groups[-1].append(p)
+        prev = f
+    rallies = []
+    for g in groups:
+        if len(g) < 9:
+            continue
+        a, b = g[0][0], g[-1][0]
+        start = max(0, a / 30 - 1.05)
+        end = min(info["duration"], b / 30 + 1.1)
+        if rallies and rallies[-1]["end"] > start:
+            rallies[-1]["end"] = start = round((rallies[-1]["end"] + start) / 2, 3)
+        last = g[-1]
+        land = None
+        # Require an uninterrupted approach. A missing frame immediately before
+        # the end often means the tracker switched to the player's racket.
+        if (
+            len(g) > 4
+            and last[3] == g[-4][3]
+            and last[0] - g[-3][0] == 2
+            and last[2] > info["height"] * 0.51
+            and last[2] - g[-4][2] > 12
+        ):
+            land = last[:3]
+        if info.get("engine") == "tracknet":
+            # A trailing roll is not the contact frame. Never auto-score just
+            # because the network lost the target at a player's racket.
+            land = next((p for p in reversed(info["bounces"]) if max(a, b - 48) <= p[0] <= b), None)
+            if land:
+                end = min(end, land[0] / FPS + 1.1)
+        rallies.append(
+            dict(start=round(start, 3), end=round(end, 3), land=land, winner="", verified=False)
+        )
+    if not rallies:
+        rallies = [
+            dict(start=0, end=info["duration"], land=None, winner="", verified=False, fallback=True)
+        ]
+    return rallies
+
+
+def review(info):
+    H = geometry(info["corners"], info["height"])[0] if info["corners"] else None
+    for r in info["rallies"]:
+        r.update(zone=None, suggestion="")
+        if H is None or not r["land"]:
+            continue
+        x, y = on_floor(H, *r["land"][1:])
+        r["zone"] = [x, y]
+        # Don't award close calls, net events or out shots without a last hitter.
+        # A visually confirmed floor contact has a smaller lateral exclusion
+        # band, but still only generates a suggestion, never an official score.
+        margin = 0.15 if r.get("verified") else 0.25
+        if 0.45 < abs(y) < 6.50 and abs(x) < (3.05 if info["doubles"] else 2.59) - margin:
+            r["suggestion"] = "A" if y > 0 else "B"
+    return info
+
+
+def finish(info, name, sha, report):
+    report(90, "提取回合与候选落点")
+    info.update(
+        name=name,
+        sha=sha,
+        rallies=segment(info),
+        corners=None,
+        xyz=[],
+        initial=[0, 0],
+        doubles=False,
+    )
+    if sha in CALIBRATIONS:
+        report(93, "使用本片标定拟合三维轨迹")
+        info["corners"] = CALIBRATIONS[sha]
+        info["xyz"] = reconstruct(info, info["corners"])
+    return review(info)

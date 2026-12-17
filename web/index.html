@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ShuttleVision · 比赛复盘</title>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header>
+      <div class="wrap flex">
+        <svg
+          width="35"
+          height="35"
+          viewBox="0 0 40 40"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3.2"
+          stroke-linecap="round"
+        >
+          <path d="M13 24 10 7 35 14 19 30M15 22 19 10M19 24 27 13M10 24l7 7-2 2a5 5 0 0 1-7-7Z" /></svg
+        ><strong>Shuttle<span>Vision</span></strong
+        ><b class="tag">比赛复盘</b>
+        <div class="space"></div>
+        <small>● 本机分析</small
+        ><select id="library" aria-label="本地比赛记录"></select
+        ><button id="export">导出对抗 MP4</button><button class="lime" id="open">＋ 导入视频</button
+        ><input id="file" type="file" hidden accept="video/mp4,.mp4" />
+      </div>
+    </header>
+    <main class="wrap" hidden>
+      <div class="flex" id="tracking" style="flex-wrap: wrap; margin: 0 0 12px">
+        <b id="engineTitle">OpenCV</b><button id="compare" hidden>对比原轨迹</button
+        ><button id="enhance">TrackNet 增强副本</button><small id="trackingNote"></small>
+        <div class="space"></div>
+        <small id="source"></small>
+      </div>
+      <div class="grid">
+        <section class="maincard">
+          <div id="stage">
+            <video id="v" playsinline preload="auto"></video><canvas id="overlay"></canvas>
+            <div id="score">
+              <div><i></i>A 近场 <b id="a">0</b></div>
+              <div><i></i>B 远场 <b id="b">0</b></div>
+              <small id="flag"></small>
+            </div>
+            <span id="badge"></span><span id="hint" hidden></span>
+          </div>
+          <div class="controls">
+            <div class="bar">
+              <div id="bands"></div>
+              <input
+                type="range"
+                min="0"
+                max="60"
+                value="0"
+                step="any"
+                id="seek"
+                aria-label="比赛时间轴"
+              />
+            </div>
+            <div class="flex">
+              <button id="prev" title="上一回合 ↑">❮</button
+              ><button id="play" class="lime" title="空格 播放或暂停">▶</button
+              ><button id="next" title="下一回合 ↓">❯</button><output id="time"></output>
+              <div class="space"></div>
+              <select id="speed" aria-label="播放倍速">
+                <option>0.25</option>
+                <option>0.5</option>
+                <option selected value="1">1.0 ×</option>
+                <option>1.5</option>
+                <option>2</option></select
+              ><button id="loop">单回合</button><button id="only" class="on">跳过间歇</button
+              ><button id="tail" class="on">拖尾</button><button id="full" title="全屏回放">⛶</button>
+            </div>
+          </div>
+        </section>
+        <div class="side">
+          <section class="scene">
+            <div class="flex cap">
+              <h2>3D 球场</h2>
+              <small>单目估算</small>
+              <div class="space"></div>
+              <button id="wide" title="放大 3D 复盘">放大</button
+              ><select id="angle" aria-label="选择球场视角">
+                <option>自由视角</option>
+                <option>俯视</option>
+                <option>侧视</option>
+                <option>底线</option>
+              </select>
+            </div>
+            <canvas id="court"></canvas>
+            <div class="flex sub">
+              <span id="caption"></span>
+              <div class="space"></div>
+              <button id="calibrate">标定球场</button>
+            </div>
+          </section>
+          <section class="review">
+            <div class="flex">
+              <h2 id="label">回合判读</h2>
+              <div class="space"></div>
+              <button id="hitPrev" title="上一个疑似击球点 A">‹ 拍</button
+              ><button id="hitNext" title="下一个疑似击球点 D">拍 ›</button
+              ><button id="end">回看末拍 ↗</button>
+            </div>
+            <p id="reason"></p>
+            <div class="flex decisions">
+              <button data-w="A">A 得分</button><button data-w="B">B 得分</button
+              ><button data-w="-">不计分</button><button data-w="?">待定</button>
+            </div>
+            <div class="flex options">
+              <button id="setLand">点选落点</button><button id="clearLand">清除落点</button
+              ><button id="settings">初始比分 / 场地</button>
+            </div>
+          </section>
+        </div>
+      </div>
+      <section id="athletes">
+        <div class="flex cap" style="flex-wrap: wrap">
+          <h2>运动员</h2>
+          <button id="runPose">分析单打姿态</button><button id="bones" class="on" hidden>视频骨架</button
+          ><button id="figures" class="on" hidden>3D 球员</button
+          ><button id="paths" class="on" hidden>跑位</button
+          ><select id="swings" hidden aria-label="查看挥拍候选"></select>
+          <div class="space"></div>
+          <span id="poseLive"></span>
+        </div>
+        <div class="foot" id="poseNote"></div>
+      </section>
+      <div class="grid lower">
+        <section class="list">
+          <div class="flex cap">
+            <h2>回合列表</h2>
+            <small id="count"></small>
+            <div class="space"></div>
+            <button id="trim">调整区间</button><button id="split">在此拆分</button
+            ><button id="merge">合并下段</button><button id="restore">撤销</button>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>回合</th>
+                  <th>起止时间</th>
+                  <th>时长</th>
+                  <th>球影帧</th>
+                  <th>得分方</th>
+                  <th>局内累计</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <div class="foot">空格 播放　← → 逐帧　↑ ↓ 切换回合　T 拖尾　R 循环　Esc 取消标注</div>
+        </section>
+        <section class="summary">
+          <div class="flex cap">
+            <h2>比赛概览</h2>
+            <div class="space"></div>
+            <button id="stats" class="on">统计</button><button id="heat">落点分区</button
+            ><button id="json">数据 ↓</button>
+          </div>
+          <div id="metrics"></div>
+          <div id="zones" hidden></div>
+        </section>
+      </div>
+      <div class="bottom">
+        30 fps 回放副本 · 轨迹为运动候选，不代表逐帧识别成功。比分按片段累计，估分和待定须复核。3D
+        仅展示可拟合段，非测速或判线依据。
+      </div>
+    </main>
+    <div id="empty" hidden>
+      <h1>把时间留给每一拍</h1>
+      <p>导入固定机位的 MP4，比对球路、筛选回合、复盘得失分。</p>
+      <button id="choose" class="lime">选择本地 MP4</button>
+    </div>
+    <dialog id="busy">
+      <h2 id="progressText"></h2>
+      <progress max="100"></progress>
+      <p>本地处理，请勿关闭启动窗口。</p>
+    </dialog>
+    <dialog id="form">
+      <form method="dialog">
+        <h2 id="formTitle"></h2>
+        <div id="fields"></div>
+        <div class="flex">
+          <button value="cancel">取消</button>
+          <div class="space"></div>
+          <button class="lime" value="apply">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" hidden></div>
+    <style>
+      #athletes {
+        margin-top: 14px;
+      }
+      #athletes .cap {
+        padding: 9px 15px;
+      }
+      #athletes .foot {
+        padding: 8px 15px;
+      }
+      #poseLive {
+        font-size: 13px;
+      }
+      #athletes select {
+        max-width: 185px;
+      }
+      .scene .cap {
+        flex-wrap: wrap;
+      }
+      .wrap.wide > .grid:first-of-type {
+        grid-template-columns: 1fr 2fr;
+      }
+      .wide > .grid:not(.lower) {
+        grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr);
+      }
+      .wide #court {
+        min-height: 48vh;
+      }
+      .wide #stage {
+        aspect-ratio: auto;
+      }
+      .wide .controls .flex {
+        flex-wrap: wrap;
+      }
+      .wide .review {
+        display: none;
+      }
+      @media (max-width: 890px) {
+        .wide #court {
+          min-height: 45vh;
+        }
+        #poseLive {
+          width: 100%;
+        }
+        .wide #stage {
+          aspect-ratio: 16/9;
+        }
+      }
+    </style>
+    <script src="/court.js"></script>
+    <script src="/players.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

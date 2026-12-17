@@ -1,0 +1,37 @@
+# Private matches, model weights and local validation artifacts
+/data/
+/models/
+/checks/
+/local.json
+/README.local.md
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.onnx
+*.pt
+*.pth
+*.npy
+*.writing
+
+# Credentials and machine-specific files
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.log
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Python and development tools
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+node_modules/
