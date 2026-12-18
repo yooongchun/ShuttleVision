@@ -159,6 +159,12 @@ h2 {
 .decisions button {
   flex: 1;
 }
+/* Auto-inferred winner: counted, but visibly not a manual decision. */
+.decisions button.auto {
+  outline: 1px dashed var(--lime);
+  outline-offset: -2px;
+  color: var(--lime);
+}
 .options {
   margin-top: 9px;
 }
@@ -202,7 +208,6 @@ video,
 }
 #score,
 #badge,
-#launch,
 #hint {
   position: absolute;
   pointer-events: none;
@@ -272,37 +277,6 @@ i {
   top: 4%;
   padding: 6px 11px;
   font-size: 12px;
-}
-#launch {
-  right: 2.7%;
-  top: calc(4% + 40px);
-  padding: 5px 12px 6px;
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #eef3f9;
-  white-space: nowrap;
-}
-#launch[hidden] {
-  display: none;
-}
-#launch b {
-  font-size: 22px;
-  font-weight: 700;
-  color: #ffe23d;
-  text-shadow:
-    0 0 10px #ffb30066,
-    0 1px 3px #000c;
-}
-#launch small {
-  font-size: 12px;
-  color: #ffe98a;
-}
-#launch.unknown b {
-  color: #c9d3de;
-  text-shadow: 0 1px 3px #000c;
 }
 #hint {
   left: 50%;

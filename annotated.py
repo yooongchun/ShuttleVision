@@ -49,7 +49,134 @@ def panel(image, left, top, right, bottom, strength=0.45):
         cv.rectangle(image, (left, top), (right - 1, bottom - 1), (90, 80, 70), 1, cv.LINE_AA)
 
 
-def encode(src, dest, info, launches=()):
+TEAM = [(209, 167, 40), (49, 118, 223)]
+YELLOW = (61, 226, 255)
+
+
+def head_anchor(j):
+    """Point above the head from face keypoints; a raised racket arm must not move it."""
+    head = [p for p in j[:5] if p[2] >= 0.26]
+    sx, sy = (j[5][0] + j[6][0]) / 2, (j[5][1] + j[6][1]) / 2
+    hx, hy = (j[11][0] + j[12][0]) / 2, (j[11][1] + j[12][1]) / 2
+    torso = max(24, math.hypot(sx - hx, sy - hy))
+    if not head:
+        return sx, sy - torso * 0.6
+    return sum(p[0] for p in head) / len(head), min(p[1] for p in head) - torso * 0.22
+
+
+SPEED_FRAMES = 45  # launch speed stays on the card for ~1.5 s after the hit
+
+
+def paths(image, frame, start, floors, H, mats):
+    """Recent footwork of each player on the court floor of the real footage."""
+    if H is None or not floors:
+        return
+    layer = image.copy()
+    m = mats[min(frame, len(mats) - 1)] if mats is not None else None
+    for side, track in enumerate(floors):
+        runs, run = [], []
+        for n in range(max(start, frame - 90), frame + 1):
+            xy = track.get(n)
+            p = H @ [xy[0], xy[1], 1.0] if xy is not None else None
+            if p is None or p[2] <= 0.02:
+                if len(run) > 1:
+                    runs.append(run)
+                run = []
+                continue
+            uv = p[:2] / p[2]
+            run.append(np.clip(m[:, :2] @ uv + m[:, 2] if m is not None else uv, -4000, 4000))
+        if len(run) > 1:
+            runs.append(run)
+        color = TEAM[side % 2]
+        for run in runs:
+            line = np.round(run).astype(np.int32).reshape(-1, 1, 2)
+            cv.polylines(layer, [line], False, color, 1, cv.LINE_AA)
+        if run and frame in track:
+            foot = tuple(int(t) for t in np.round(run[-1]))
+            cv.ellipse(layer, foot, (13, 5), 0, 0, 360, color, 1, cv.LINE_AA)
+    cv.addWeighted(layer, 0.5, image, 0.5, 0, image)
+
+
+def cards(image, frame, start, tracks, launches, doubles, fixed=(), scores=(0, 0)):
+    """One card per player following the head; the launch speed shows briefly after a hit."""
+    placed = list(fixed)
+    for side, track in enumerate(tracks):
+        j = track.get(frame)
+        if j is None:
+            continue
+        shot = next(
+            (
+                q
+                for q in reversed(launches)
+                if q[2] == side and start <= q[0] <= frame and frame - q[0] <= SPEED_FRAMES
+            ),
+            None,
+        )
+        name = "AB"[side % 2] + (("1" if side < 2 else "2") if doubles else "")
+        known = bool(shot) and shot[1] is not None
+        value = str(shot[1]) if known else ""
+        fresh = bool(shot)
+        (nw, _), _ = cv.getTextSize(name, 0, 0.6, 2)
+        (vw, _), _ = cv.getTextSize(value, 0, 0.75, 2) if value else ((0, 0), 0)
+        (uw, _), _ = cv.getTextSize("km/h", 0, 0.42, 1) if known else ((0, 0), 0)
+        # Score of this player's end; both partners of a doubles pair show the same one.
+        pts = str(scores[side % 2])
+        (pw, _), _ = cv.getTextSize(pts, 0, 0.6, 2)
+        sep, vx = 12 + nw + 9, 12 + nw + 19 + pw + 9
+        w = vx + (vw if value else 0) + (5 + uw if known else 0) + 10
+        h = 30
+        ax, ay = head_anchor(j)
+        x = int(max(4, min(image.shape[1] - w - 4, ax - w / 2)))
+        y = int(max(4, ay - h - 9))
+
+        def hits(box):
+            bx, by, bw, bh = box
+            return x < bx + bw + 4 and bx < x + w + 4 and y < by + bh + 3 and by < y + h + 3
+
+        # Never sit under the scoreboard: slide sideways toward the middle.
+        for box in fixed:
+            if hits(box):
+                x = box[0] + box[2] + 8 if box[0] < image.shape[1] / 2 else box[0] - w - 8
+        # Stack upward when two heads are close instead of overlapping.
+        while y > 4 and any(hits(box) for box in placed):
+            y = max(4, y - h - 4)
+        placed.append((x, y, w, h))
+        color = TEAM[side % 2]
+        px = int(max(x + 9, min(x + w - 9, ax)))
+        cv.fillConvexPoly(
+            image,
+            np.array([[px - 5, y + h], [px + 5, y + h], [px, y + h + 6]], np.int32),
+            (45, 32, 24),
+            cv.LINE_AA,
+        )
+        panel(image, x, y, x + w, y + h, 0.6)
+        cv.rectangle(
+            image, (x, y), (x + w - 1, y + h - 1), YELLOW if fresh else color, 2 if fresh else 1
+        )
+        cv.rectangle(image, (x + 4, y + 7), (x + 6, y + h - 8), color, -1)
+        cv.putText(image, name, (x + 12, y + 21), 0, 0.6, (250, 250, 250), 2, cv.LINE_AA)
+        cv.line(image, (x + sep, y + 8), (x + sep, y + h - 9), (150, 150, 150), 1, cv.LINE_AA)
+        cv.putText(image, pts, (x + sep + 10, y + 21), 0, 0.6, (250, 250, 250), 2, cv.LINE_AA)
+        if value:
+            org = (x + vx, y + 22)
+            cv.putText(image, value, org, 0, 0.75, (10, 40, 60), 4, cv.LINE_AA)
+            cv.putText(
+                image, value, org, 0, 0.75, YELLOW if known else (222, 211, 201), 2, cv.LINE_AA
+            )
+            if known:
+                cv.putText(
+                    image,
+                    "km/h",
+                    (org[0] + vw + 5, y + 21),
+                    0,
+                    0.42,
+                    (138, 233, 255),
+                    1,
+                    cv.LINE_AA,
+                )
+
+
+def encode(src, dest, info, launches=(), tracks=(), floors=()):
     cap = v.capture(src)
     w, h = map(int, [cap.get(3), cap.get(4)])
     if not w or not h:
@@ -59,6 +186,12 @@ def encode(src, dest, info, launches=()):
 
     states = timeline(info)
     rows = info["rallies"]
+    H = mats = None
+    if floors and info.get("corners"):
+        import camera
+
+        H = v.geometry(info["corners"], info["height"])[0]
+        mats = camera.matrices(info)
     idx = 0
     # Preserve timestamps by rendering one frame per normalized frame, then use
     # the same accurate segment cutter used for the unannotated export.
@@ -117,31 +250,25 @@ def encode(src, dest, info, launches=()):
                 uncertain = state["unknown"] or state["estimated"]
                 if r["start"] * 30 <= f < r["end"] * 30:
                     canvas = img if w == 1280 else cv.resize(img, (1280, round(h * 1280 / w)))
-                    trail(canvas, points, f, math.ceil(r["start"] * 30))
-                    # Estimated launch speed, held ~1.1 s next to the contact point.
-                    shot = next(
-                        (
-                            q
-                            for q in reversed(launches)
-                            if 0 <= f - q[0] <= 33 and q[0] >= r["start"] * 30 and q[0] in points
-                        ),
-                        None,
+                    first = math.ceil(r["start"] * 30)
+                    paths(canvas, f, first, floors, H, mats)
+                    trail(canvas, points, f, first)
+                    left_score, right_score = f"{a:02d}", f"{b:02d}"
+                    (lw, _), _ = cv.getTextSize(left_score, 0, 1.05, 2)
+                    (rw, _), _ = cv.getTextSize(right_score, 0, 1.05, 2)
+                    x = 25
+                    board = 14 + 12 + 8 + 20 + 12 + lw + 30 + rw + 12 + 20 + 8 + 12 + 14
+                    # Head cards: player name, plus launch speed shortly after a hit.
+                    cards(
+                        canvas,
+                        f,
+                        first,
+                        tracks,
+                        launches,
+                        bool(info.get("doubles")),
+                        [(x, 24, board, 74)],
+                        (a, b),
                     )
-                    if shot:
-                        # Fixed card in the top-right corner, bright yellow figure.
-                        who = shot[2] if len(shot) > 2 else ""
-                        value = f"{shot[1]} km/h"
-                        (ww, _), _ = cv.getTextSize(who, 0, 0.6, 2)
-                        (vw, _), _ = cv.getTextSize(value, 0, 0.8, 2)
-                        left = 1255 - 14 - vw - (ww + 12 if who else 0) - 14
-                        panel(canvas, left, 24, 1255, 66)
-                        if who:
-                            cv.putText(
-                                canvas, who, (left + 14, 53), 0, 0.6, (249, 243, 238), 2, cv.LINE_AA
-                            )
-                        org = (1255 - 14 - vw, 54)
-                        cv.putText(canvas, value, org, 0, 0.8, (10, 40, 60), 5, cv.LINE_AA)
-                        cv.putText(canvas, value, org, 0, 0.8, (61, 226, 255), 2, cv.LINE_AA)
                     if land and f >= at:
                         p = tuple(round(x) for x in land[1:])
                         cv.circle(canvas, p, 19, (100, 255, 225), 3, cv.LINE_AA)
@@ -156,11 +283,6 @@ def encode(src, dest, info, launches=()):
                             cv.LINE_AA,
                         )
                     # Horizontal scoreboard "A 00 : 01 B" on a translucent card.
-                    left_score, right_score = f"{a:02d}", f"{b:02d}"
-                    (lw, _), _ = cv.getTextSize(left_score, 0, 1.05, 2)
-                    (rw, _), _ = cv.getTextSize(right_score, 0, 1.05, 2)
-                    x = 25
-                    board = 14 + 12 + 8 + 20 + 12 + lw + 30 + rw + 12 + 20 + 8 + 12 + 14
                     panel(canvas, x, 24, x + board, 98)
                     white = (250, 250, 250)
                     cx = x + 14 + 6

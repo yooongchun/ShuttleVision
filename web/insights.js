@@ -148,7 +148,7 @@ async function loadInsights() {
     renderInsights();
     chooseClips();
     el('historyRows').innerHTML = table(
-      ['录像', '模式', '原片时长', '回合', '末局比分（含估分）'],
+      ['录像', '模式', '原片时长', '回合', '末局比分（含自动判分）'],
       library.map((r, i) => [
         '',
         r.doubles ? '双打' : '单打',
@@ -169,27 +169,8 @@ async function loadInsights() {
     if (version === requestId) el('insightBody').textContent = '报告暂不可用：' + e.message;
   }
 }
-// Launch speed label on the main video: shown for ~1.1 s after each candidate hit.
+// Candidate hits with estimated launch speed; drawn as per-player head cards in players.js.
 let launches = [];
-function drawLaunch(c, f, r) {
-  const shot =
-    mode || !$('speedTag').classList.contains('on')
-      ? null
-      : launches.findLast((q) => q.frame <= f && f - q.frame <= 33 && q.frame >= r.start * 30);
-  // Fixed card under the rally badge (top right), not floating next to the shuttle.
-  const tag = el('launch');
-  tag.hidden = !shot;
-  if (!shot) return;
-  const known = typeof shot.launch === 'number';
-  tag.classList.toggle('unknown', !known);
-  tag.style.opacity = Math.min(1, (34 - (f - shot.frame)) / 8);
-  tag.style.borderLeft = '3px solid ' + teamColor(shot.player);
-  tag.replaceChildren(
-    document.createTextNode(playerLabel(shot.player) + ' 初速'),
-    Object.assign(document.createElement('b'), { textContent: known ? shot.launch : '—' }),
-    Object.assign(document.createElement('small'), { textContent: known ? 'km/h' : '' }),
-  );
-}
 el('scope').onchange = el('athlete').onchange = renderInsights;
 el('preset').onchange = chooseClips;
 el('clipList').onchange = () => (el('preset').value = 'custom');

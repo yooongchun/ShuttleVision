@@ -48,7 +48,7 @@
               </div>
               <small id="flag"></small>
             </div>
-            <span id="badge"></span><span id="launch" hidden></span><span id="hint" hidden></span>
+            <span id="badge"></span><span id="hint" hidden></span>
           </div>
           <div class="controls">
             <div class="bar">
@@ -76,7 +76,8 @@
                 <option>2</option></select
               ><button id="loop">单回合</button><button id="only" class="on">跳过间歇</button
               ><button id="tail" class="on">拖尾</button
-              ><button id="speedTag" class="on" title="在击球后显示估算初速度 V">初速</button
+              ><button id="speedTag" class="on" title="在球员头顶卡片显示最近一拍的估算初速度 V">
+                初速</button
               ><button id="full" title="全屏回放">⛶</button>
             </div>
           </div>
@@ -127,7 +128,8 @@
           <h2>运动员</h2>
           <button id="runPose">分析单打姿态</button><button id="bones" class="on" hidden>视频骨架</button
           ><button id="figures" class="on" hidden>3D 球员</button
-          ><button id="paths" class="on" hidden>跑位</button
+          ><button id="paths" class="on" hidden title="在实拍画面和 3D 球场上显示最近 3 秒的跑位轨迹">
+            跑位</button
           ><select id="swings" hidden aria-label="查看挥拍候选"></select>
           <div class="space"></div>
           <span id="poseLive"></span>
@@ -199,7 +201,7 @@
         </details>
       </section>
       <div class="bottom">
-        30 fps 回放副本 · 轨迹为运动候选，不代表逐帧识别成功。比分按片段累计，估分和待定须复核。3D
+        30 fps 回放副本 · 轨迹为运动候选，不代表逐帧识别成功。比分按片段累计，自动判分和待定须复核。3D
         仅展示可拟合段，非测速或判线依据。
       </div>
     </main>

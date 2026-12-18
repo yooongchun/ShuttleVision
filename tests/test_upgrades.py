@@ -106,6 +106,43 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(flights.launch_speed(event, None, 200, obs, {100}, (H, z)))
         self.assertIsNone(flights.launch_speed(event, None, 200, obs, set(), None))
 
+    def test_inferred_winner(self):
+        import vision
+
+        def judge(xyz, winner="", land=None, verified=False):
+            info = dict(
+                corners=[[360, 150], [920, 150], [1200, 650], [80, 650]],
+                height=720,
+                duration=10,
+                doubles=False,
+                initial=[0, 0],
+                cuts=[],
+                points=[[100, 640, 400, 0]],
+                xyz=[[100, *xyz]],
+                rallies=[dict(start=0, end=5, land=land, winner=winner, verified=verified)],
+            )
+            out = vision.review(info)
+            return out["rallies"][0], out["timeline"][0]
+
+        # Low and well inside the far court: near side (A) scores, counted automatically.
+        r, t = judge([0.5, 4.0, 0.2])
+        self.assertEqual((r["suggestion"], r["confidence"]), ("A", "high"))
+        self.assertEqual((t["after"]["a"], t["after"]["estimated"]), (1, 1))
+        # Still high in the air: counted, but flagged as a weak inference.
+        self.assertEqual(judge([0.5, -4.0, 1.5])[0]["confidence"], "low")
+        self.assertEqual(judge([0.5, -4.0, 1.5])[0]["suggestion"], "B")
+        # Near the net one camera cannot tell the side: stays open, with a reason.
+        r, t = judge([0.5, 1.2, 0.2])
+        self.assertEqual(r["suggestion"], "")
+        self.assertTrue(r["basis"])
+        self.assertEqual(t["after"]["unknown"], 1)
+        # Beyond the far baseline: out, so the far side (B) scores.
+        self.assertEqual(judge([0.5, 7.5, 0.1])[0]["suggestion"], "B")
+        # A manual decision always wins over the inference.
+        r, t = judge([0.5, 4.0, 0.2], winner="B")
+        self.assertEqual(r["suggestion"], "A")
+        self.assertEqual((t["team"], t["after"]["b"], t["after"]["estimated"]), ("B", 1, 0))
+
     def test_crossing_tracks(self):
         def observations(info, frame, H, z):
             for sign in (-1, 1):

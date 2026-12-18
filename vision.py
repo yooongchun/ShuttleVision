@@ -481,22 +481,73 @@ def segment(info):
 
 def review(info):
     H = geometry(info["corners"], info["height"])[0] if info["corners"] else None
+    from bisect import bisect_left
+
     from camera import matrices, unwarp
     from scoring import timeline
 
     mats = matrices(info)
+    frames = [p[0] for p in info["points"]]
+    xyz = {p[0]: p[1:] for p in info["xyz"]}
     for r in info["rallies"]:
-        r.update(zone=None, suggestion="")
-        if H is None or not r["land"]:
+        r.update(zone=None, suggestion="", basis="", confidence="")
+        if H is None:
             continue
-        x, y = on_floor(H, *unwarp(mats, r["land"][0], r["land"][1:]))
-        r["zone"] = [x, y]
-        # Don't award close calls, net events or out shots without a last hitter.
-        # A visually confirmed floor contact has a smaller lateral exclusion
-        # band, but still only generates a suggestion, never an official score.
-        margin = 0.15 if r.get("verified") else 0.25
-        if 0.45 < abs(y) < 6.50 and abs(x) < (3.05 if info["doubles"] else 2.59) - margin:
-            r["suggestion"] = "A" if y > 0 else "B"
+        limit = 3.05 if info["doubles"] else 2.59
+        if r["land"]:
+            x, y = on_floor(H, *unwarp(mats, r["land"][0], r["land"][1:]))
+            r["zone"] = [x, y]
+            kind = "确认" if r.get("verified") else "候选"
+            over = max(abs(x) - limit, abs(y) - 6.7)
+            # At the net the side is ambiguous; far outside is not a real bounce.
+            if abs(y) > 0.45 and abs(x) <= 6 and abs(y) <= 10:
+                far = "远" if y > 0 else "近"
+                if over > 0.25:
+                    # Landed out: the side it fell on wins the point.
+                    r["suggestion"] = "B" if y > 0 else "A"
+                    r["basis"] = f"{kind}落点在{far}场界外约 {over:.1f} 米"
+                    r["confidence"] = "high" if r.get("verified") else "low"
+                else:
+                    r["suggestion"] = "A" if y > 0 else "B"
+                    r["basis"] = f"{kind}落点在{far}场界内，距网 {abs(y):.1f} 米"
+                    r["confidence"] = "high" if r.get("verified") and over < -0.15 else "low"
+            else:
+                r["basis"] = f"{kind}落点在网前或离场地过远，分不清得分方"
+            continue
+        # No floor contact was confirmed: use where the shuttle was last seen.
+        end = bisect_left(frames, round(r["end"] * FPS))
+        if not end or frames[end - 1] < round(r["start"] * FPS):
+            continue
+        f, x, y, _ = info["points"][end - 1]
+        q = xyz.get(f)
+        height = None
+        if q and -0.15 <= q[2] <= 3.5 and abs(q[0]) <= 5 and abs(q[1]) <= 9:
+            lateral, side, height = q[0], q[1], max(q[2], 0.0)
+        else:
+            # Without a usable 3-D fit only the ground projection is left. It is the
+            # farthest point along the view ray, so it only proves "near side".
+            lateral, side = on_floor(H, *unwarp(mats, f, [x, y]))
+            if abs(lateral) > 5 or not -9 <= side <= 2.0:
+                continue
+        if abs(side) < 2.0:
+            # Checked against a manually scored rally: within the front service
+            # line one camera cannot tell which side of the net the shuttle fell.
+            r["basis"] = "球最后出现在网前 2 米内，单摄像头分不清落在哪一侧"
+            continue
+        far = "远" if side > 0 else "近"
+        over = max(abs(side) - 6.7, abs(lateral) - limit)
+        outside = height is not None and over > 0.35
+        # In: the side it fell on loses. Out: the side it fell on wins.
+        r["suggestion"] = ("B" if side > 0 else "A") if outside else ("A" if side > 0 else "B")
+        if height is None:
+            r["basis"] = f"球最后出现在{far}场（地面投影距网约 {abs(side):.1f} 米，高度未知）"
+        elif outside:
+            r["basis"] = f"球最后出现在{far}场界外约 {over:.1f} 米"
+        else:
+            r["basis"] = f"球最后出现在{far}场，距网约 {abs(side):.1f} 米，离地约 {height:.1f} 米"
+        r["confidence"] = "high" if height is not None and height <= 0.6 and over < -0.35 else "low"
+    # Floor homography of the calibration view, used to draw paths on the video.
+    info["floor"] = H.round(6).tolist() if H is not None else None
     info["timeline"] = timeline(info)
     return info
 

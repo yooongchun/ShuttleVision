@@ -27,7 +27,8 @@ lock = threading.Lock()
 
 
 def load(d):
-    return json.loads((d / "analysis.json").read_text(encoding="utf8"))
+    # Scoring inference is recomputed on read, so manual winners stay untouched.
+    return v.review(json.loads((d / "analysis.json").read_text(encoding="utf8")))
 
 
 import tracknet
@@ -177,23 +178,27 @@ def export(d, overlay=False, selection=None):
 
             src = d / "overlay-temp.mp4"
             launches = []
+            tracks = []
+            floors = []
             pose_file = d / "players.json"
             if pose_file.is_file():
                 from analysis import analyse as summarise
 
-                report = summarise(a, json.loads(pose_file.read_text(encoding="utf8")))
-                launches = sorted(
-                    (
-                        q["frame"],
-                        q["launch"],
-                        "AB"[q["player"] % 2]
-                        + (("1" if q["player"] < 2 else "2") if a.get("doubles") else ""),
+                pose = json.loads(pose_file.read_text(encoding="utf8"))
+                report = summarise(a, pose)
+                # report["players"] is 0 when the pose no longer matches the calibration.
+                if report["players"]:
+                    tracks = [{row[0]: row[4] for row in rows} for rows in pose["tracks"]]
+                    floors = [{row[0]: row[1:3] for row in rows} for rows in pose["tracks"]]
+                    launches = sorted(
+                        (
+                            (q["frame"], q["launch"], q["player"])
+                            for r in report["rallies"]
+                            for q in r["shots"]
+                        ),
+                        key=lambda q: q[0],
                     )
-                    for r in report["rallies"]
-                    for q in r["shots"]
-                    if q["launch"] is not None
-                )
-            encode(d / "video.mp4", src, a, launches)
+            encode(d / "video.mp4", src, a, launches, tracks, floors)
         for i, r in enumerate(a["rallies"]):
             name = d / f"part{i}.mp4"
             clips.append(name)

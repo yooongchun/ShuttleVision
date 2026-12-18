@@ -288,7 +288,7 @@ function refresh() {
   const all = rows(),
     total = all.reduce((a, r) => a + r.end - r.start, 0),
     s = score(all.length);
-  $('count').textContent = `${all.length} 段 · ${s.unknown} 待定 · ${s.est} 估分`;
+  $('count').textContent = `${all.length} 段 · ${s.unknown} 待定 · ${s.est} 自动判分`;
   $('rows').replaceChildren();
   $('bands').replaceChildren();
   let j = 0;
@@ -310,7 +310,7 @@ function refresh() {
           ? '待确认'
           : w === '-'
             ? '不计分'
-            : (data.target ? '队' + data.timeline[i].team : w) + (r.winner ? '' : ' · 估'),
+            : (data.target ? '队' + data.timeline[i].team : w) + (r.winner ? '' : ' · 自动'),
       `${data.target ? s.games.join('–') + ' 局 · ' : ''}${s.a} : ${s.b}${s.mark}`,
     ]) {
       const td = document.createElement('td');
@@ -337,7 +337,7 @@ function refresh() {
     ]
       .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`)
       .join('') +
-    `<p>原片 ${clock(data.duration)}　·　球影候选 ${data.points.length} 帧　·　拟合 ${data.xyz.length} 帧<br>* 含未决回合　≈ 含估分　·　时长含剪辑余量</p>`;
+    `<p>原片 ${clock(data.duration)}　·　球影候选 ${data.points.length} 帧　·　拟合 ${data.xyz.length} 帧<br>* 含未决回合　≈ 含自动判分　·　时长含剪辑余量</p>`;
   heatmap();
   select(idx);
   loadInsights();
@@ -383,17 +383,25 @@ function select(i) {
   for (let k of ['rows', 'bands'])
     Array.from($(k).children).forEach((el, n) => el.classList.toggle('active', n === i));
   $('label').textContent = `回合 ${i + 1} · 判读`;
+  const auto = r.suggestion
+    ? `自动推断 ${r.suggestion} 得分${r.confidence === 'high' ? '' : '（把握较低）'}：${r.basis}`
+    : '';
   $('reason').textContent = r.fallback
     ? '追踪证据不足，保留原片，可手动拆分。'
-    : r.land
-      ? `${r.verified ? '已确认落点' : '候选落点'} ${clock(r.land[0] / 30)} · ${!data.corners ? '请先标定' : r.suggestion ? '场内推测 ' + r.suggestion + ' 得分' : '网前 / 边界需复核'}`
-      : '未确定落点，可逐帧点选或直接指定得分。';
+    : !data.corners
+      ? '请先标定球场，才能自动推断得分；也可以直接指定得分方。'
+      : r.winner
+        ? `已人工指定，以人工为准。${auto ? auto + '。' : r.basis ? r.basis + '。' : ''}再点一次同一按钮恢复自动。`
+        : auto
+          ? `${auto}。已直接计分，点下方按钮可改。`
+          : `未能自动判分：${r.basis || '没有可用的落点或球路末端'}。请直接指定得分方。`;
   $('merge').disabled = i === rows().length - 1;
   $('clearLand').disabled = !r.land;
   $('calibrate').textContent = data.corners ? '重新标定' : '标定球场';
-  document
-    .querySelectorAll('[data-w]')
-    .forEach((b) => b.classList.toggle('on', b.dataset.w === r.winner));
+  document.querySelectorAll('[data-w]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.w === r.winner);
+    b.classList.toggle('auto', !r.winner && b.dataset.w === r.suggestion);
+  });
 }
 function goto(i) {
   cancel();
@@ -472,9 +480,9 @@ function render() {
   $('a').textContent = two(s.swapped ? s.b : s.a);
   $('b').textContent = two(s.swapped ? s.a : s.b);
   $('flag').textContent = s.unknown
-    ? `待定 ${s.unknown} · 估分 ${s.est}`
+    ? `待定 ${s.unknown} · 自动 ${s.est}`
     : s.est
-      ? '含估分 · 待复核'
+      ? '含自动判分'
       : '片段累计';
   if (data.target)
     $('flag').textContent =
@@ -513,6 +521,7 @@ function draw(f, r) {
     c.arc(x, y, radius, 0, 7);
     c.stroke();
   };
+  drawPaths2D(c, f, r);
   drawPlayers2D(c, f);
   if (active('tail')) {
     let prev = null;
@@ -545,7 +554,7 @@ function draw(f, r) {
     }
     c.globalAlpha = 1;
   }
-  drawLaunch(c, f, r);
+  drawCards(c, f, r);
   if (r.land && f >= r.land[0] && f <= r.end * 30 + 1) {
     const [at, x, y] = r.land;
     c.setLineDash(r.verified ? [] : [6, 5]);
