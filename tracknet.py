@@ -1,6 +1,7 @@
 """TrackNetV3 ONNX inference on the same time base as vision.detect."""
 
 import time
+from inference import progress
 import vision as v
 from vision import cv, np
 
@@ -79,13 +80,16 @@ def infer(path, height, report):
                 raise ValueError("TrackNet 热图维度异常")
             out.extend(peaks(h, height) for h in heat[0, : len(frames)])
             if len(out) % 32 == 0 or len(out) == n:
-                report(33 + int(54 * len(out) / max(1, n)), f"TrackNetV3 · {len(out)} / {n} 帧")
+                report(
+                    33 + int(54 * len(out) / max(1, n)),
+                    "TrackNetV3 · " + progress(net, started, len(out), n),
+                )
     finally:
         cap.release()
         cv.setNumThreads(old)
     if len(out) != n:
         raise ValueError("TrackNet 视频读取不完整")
-    return {"raw": out, "seconds": round(time.monotonic() - started, 2)}
+    return {"raw": out, "seconds": round(time.monotonic() - started, 2), "backend": net.backend}
 
 
 def new_tracks(raw, cuts):
@@ -235,6 +239,7 @@ def combine(info, pred, path):
         tracking={
             "model": "TrackNetV3",
             "seconds": pred["seconds"],
+            "backend": pred.get("backend", "OpenCV CPU"),
             "input": [W, H],
             "counts": counts,
             "baseFrames": len(base),

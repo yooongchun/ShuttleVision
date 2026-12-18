@@ -202,24 +202,37 @@ video,
 }
 #score,
 #badge,
+#launch,
 #hint {
   position: absolute;
   pointer-events: none;
-  border-radius: 7px;
-  background: #0b1321ec;
-  box-shadow: 0 3px 12px #0003;
+  border-radius: 9px;
+  /* Translucent glass instead of a solid block, so the court stays visible. */
+  background: #0a121f73;
+  backdrop-filter: blur(7px) saturate(1.2);
+  -webkit-backdrop-filter: blur(7px) saturate(1.2);
+  border: 1px solid #ffffff1f;
+  text-shadow: 0 1px 3px #000a;
 }
 #score {
   left: 2.7%;
   top: 4%;
-  padding: 8px 12px;
-  min-width: 128px;
+  padding: 7px 14px 6px;
   font-weight: 600;
+  text-align: center;
 }
-#score div {
+#score .line {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 9px;
+}
+#score .team {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: #dfe8f2;
 }
 i {
   display: inline-block;
@@ -228,23 +241,68 @@ i {
   border-radius: 50%;
   background: var(--a);
 }
-#score div + div i {
+#score .team:last-child i {
   background: var(--b);
   border-radius: 1px;
 }
 #score b {
-  font-size: 19px;
-  margin-left: auto;
+  font-size: 26px;
+  line-height: 1.1;
+  min-width: 34px;
+  letter-spacing: 0.5px;
+  color: #fff;
+}
+#score em {
+  font-style: normal;
+  font-size: 22px;
+  color: var(--lime);
+  margin: -3px -2px 0;
 }
 #score small {
+  display: block;
   font-size: 10px;
   font-weight: 400;
+  color: #d3dde8;
+}
+#score small:empty {
+  display: none;
 }
 #badge {
   right: 2.7%;
   top: 4%;
   padding: 6px 11px;
   font-size: 12px;
+}
+#launch {
+  right: 2.7%;
+  top: calc(4% + 40px);
+  padding: 5px 12px 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #eef3f9;
+  white-space: nowrap;
+}
+#launch[hidden] {
+  display: none;
+}
+#launch b {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffe23d;
+  text-shadow:
+    0 0 10px #ffb30066,
+    0 1px 3px #000c;
+}
+#launch small {
+  font-size: 12px;
+  color: #ffe98a;
+}
+#launch.unknown b {
+  color: #c9d3de;
+  text-shadow: 0 1px 3px #000c;
 }
 #hint {
   left: 50%;

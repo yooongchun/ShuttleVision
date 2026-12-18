@@ -27,7 +27,9 @@ def load_net(path, digest):
     payload = path.read_bytes()
     if hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError(f"{path.name} 权重校验失败")
-    return cv.dnn.readNetFromONNX(np.frombuffer(payload, dtype=np.uint8))
+    from inference import Network
+
+    return Network(payload, cv)
 
 
 def capture(path):
@@ -99,14 +101,47 @@ def normalize(src, dest):
 
 
 def transients(path):
-    try:
-        raw = ff(["-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])
-    except subprocess.CalledProcessError:
+    if not FF:
         return []
-    s = np.diff(np.frombuffer(raw, dtype="<i2").astype(np.float32))
-    if len(s) < 3200:
+    # Retain only 100 envelope samples per second, not an entire match of raw PCM.
+    parts = []
+    carry = b""
+    last = None
+    with subprocess.Popen(
+        [
+            FF,
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        while block := proc.stdout.read(32000):
+            chunk = carry + block
+            end = len(chunk) // 320 * 320
+            carry = chunk[end:]
+            if not end:
+                continue
+            samples = np.frombuffer(chunk[:end], dtype="<i2").astype(np.float32)
+            delta = np.diff(samples, prepend=samples[0] if last is None else last)
+            last = samples[-1]
+            parts.append(np.sqrt((delta.reshape(-1, 160) ** 2).mean(1) + 1))
+        if proc.wait() or not parts:
+            return []
+    amp = np.concatenate(parts)
+    if len(amp) < 20:
         return []
-    amp = np.sqrt((s[: len(s) // 160 * 160].reshape(-1, 160) ** 2).mean(1) + 1)
     local = np.convolve(amp, np.ones(101) / 101, "same")[: len(amp)]
     peaks, _ = find_peaks(amp / (local + 1), height=2.8, distance=20, prominence=1.5)
     return (peaks / 100).tolist()
@@ -322,7 +357,9 @@ def reconstruct(info, corners):
     H, z = geometry(corners, info["height"])
     result = []
     groups = {}
-    for p in info["points"]:
+    from camera import stable
+
+    for p in stable(info)["points"]:
         groups.setdefault(p[3], []).append(p[:3])
     for track in groups.values():
         if len(track) < 5:
@@ -373,7 +410,8 @@ def reconstruct(info, corners):
 
 def segment(info):
     pts = info["points"]
-    cuts = info["cuts"]
+    cuts = set(info["cuts"])
+    transitions = {c for c in cuts if all(c + j in cuts for j in range(7))}
     audio = np.array(info["audio"]) * FPS
     groups = []
     prev = -999
@@ -393,7 +431,13 @@ def segment(info):
             not groups
             or gap > (85 if high_return else 66)
             or not bridge
-            or (gap > 3 and any(prev < c <= f for c in cuts))
+            or (gap > 3 and any(prev < c <= f for c in transitions))
+            or (
+                gap > 3
+                and any(prev < c <= f for c in cuts)
+                and groups
+                and math.dist(p[1:3], groups[-1][-1][1:3]) > 65 * gap
+            )
         ):
             groups.append([])
         groups[-1].append(p)
@@ -437,11 +481,15 @@ def segment(info):
 
 def review(info):
     H = geometry(info["corners"], info["height"])[0] if info["corners"] else None
+    from camera import matrices, unwarp
+    from scoring import timeline
+
+    mats = matrices(info)
     for r in info["rallies"]:
         r.update(zone=None, suggestion="")
         if H is None or not r["land"]:
             continue
-        x, y = on_floor(H, *r["land"][1:])
+        x, y = on_floor(H, *unwarp(mats, r["land"][0], r["land"][1:]))
         r["zone"] = [x, y]
         # Don't award close calls, net events or out shots without a last hitter.
         # A visually confirmed floor contact has a smaller lateral exclusion
@@ -449,6 +497,7 @@ def review(info):
         margin = 0.15 if r.get("verified") else 0.25
         if 0.45 < abs(y) < 6.50 and abs(x) < (3.05 if info["doubles"] else 2.59) - margin:
             r["suggestion"] = "A" if y > 0 else "B"
+    info["timeline"] = timeline(info)
     return info
 
 

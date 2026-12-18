@@ -88,7 +88,7 @@ def diagnostics(v):
         pred = net.forward()
         if pred.shape != expected or not v.np.isfinite(pred).all():
             raise RuntimeError(f"{name} 推理自检失败")
-        print(f"{name} CPU inference: OK")
+        print(f"{name} {net.backend} inference: OK")
         del net, pred
     return 0
 

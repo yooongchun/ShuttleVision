@@ -166,7 +166,7 @@ function scene(frame, r) {
     if (!xyz || i < r.start * 30) continue;
     if (prev && i - prev.i <= 3 && prev.id === pointMap.get(i)?.[3]) {
       c.globalAlpha = Math.max(0.16, 1 - (frame - i) / 33);
-      line([prev.xyz, xyz], '#ddff76', 2.5);
+      line([prev.xyz, xyz], '#ddff76', 1.4);
     }
     prev = { xyz, id: pointMap.get(i)?.[3], i };
     c.globalAlpha = 1;
@@ -178,7 +178,7 @@ function scene(frame, r) {
       c.setLineDash([]);
       c.fillStyle = '#eeff9c';
       c.beginPath();
-      c.arc(x, y, 4, 0, 7);
+      c.arc(x, y, 3.2, 0, 7);
       c.fill();
     }
   }

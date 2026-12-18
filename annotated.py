@@ -15,10 +15,10 @@ def trail(image, points, frame, start):
         p = round(x), round(y)
         if prev and prev[1] == key and f - prev[0] <= 3:
             alpha = (f - frame + 27) / 27
-            thick = round(1 + alpha * 4)
+            thick = 2 if alpha > 0.55 else 1
             color = (round(80 * alpha), round(160 + 95 * alpha), round(120 + 105 * alpha))
             if f - prev[0] == 1:
-                cv.line(image, prev[2], p, (30, 50, 30), thick + 2, cv.LINE_AA)
+                cv.line(image, prev[2], p, (30, 50, 30), thick + 1, cv.LINE_AA)
                 cv.line(image, prev[2], p, color, thick, cv.LINE_AA)
             else:
                 dist = math.dist(prev[2], p)
@@ -36,18 +36,28 @@ def trail(image, points, frame, start):
                     )
         prev = f, key, p
         if f == frame:
-            cv.circle(image, p, 12, (20, 36, 25), 4, cv.LINE_AA)
-            cv.circle(image, p, 12, (96, 255, 225), 2, cv.LINE_AA)
+            cv.circle(image, p, 9, (20, 36, 25), 3, cv.LINE_AA)
+            cv.circle(image, p, 9, (96, 255, 225), 1, cv.LINE_AA)
 
 
-def encode(src, dest, info):
+def panel(image, left, top, right, bottom, strength=0.45):
+    """Translucent dark card: keep the court visible behind overlays."""
+    left, top = max(0, left), max(0, top)
+    area = image[top:bottom, left:right]
+    if area.size:
+        area[:] = (area * (1 - strength) + np.array([31, 18, 10]) * strength).astype(np.uint8)
+        cv.rectangle(image, (left, top), (right - 1, bottom - 1), (90, 80, 70), 1, cv.LINE_AA)
+
+
+def encode(src, dest, info, launches=()):
     cap = v.capture(src)
     w, h = map(int, [cap.get(3), cap.get(4)])
     if not w or not h:
         raise ValueError("回放不可用")
     points = {p[0]: p for p in info["points"]}
-    a, b = info["initial"]
-    uncertain = False
+    from scoring import timeline
+
+    states = timeline(info)
     rows = info["rallies"]
     idx = 0
     # Preserve timestamps by rendering one frame per normalized frame, then use
@@ -89,7 +99,6 @@ def encode(src, dest, info):
         str(dest),
     ]
     f = 0
-    awarded = False
     try:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
             while True:
@@ -98,19 +107,41 @@ def encode(src, dest, info):
                     break
                 while idx + 1 < len(rows) and f >= rows[idx + 1]["start"] * 30:
                     idx += 1
-                    awarded = False
                 r = rows[idx]
                 land = r["land"]
                 at = land[0] if land else math.ceil(r["end"] * 30) - 1
-                if f >= at and not awarded:
-                    winner = r["winner"] or r["suggestion"]
-                    a += winner == "A"
-                    b += winner == "B"
-                    awarded = True
-                    uncertain |= not r["winner"] or winner == "?"
+                state = states[idx]["after" if f >= at else "before"]
+                a, b = state["a"], state["b"]
+                if state["swapped"]:
+                    a, b = b, a
+                uncertain = state["unknown"] or state["estimated"]
                 if r["start"] * 30 <= f < r["end"] * 30:
                     canvas = img if w == 1280 else cv.resize(img, (1280, round(h * 1280 / w)))
                     trail(canvas, points, f, math.ceil(r["start"] * 30))
+                    # Estimated launch speed, held ~1.1 s next to the contact point.
+                    shot = next(
+                        (
+                            q
+                            for q in reversed(launches)
+                            if 0 <= f - q[0] <= 33 and q[0] >= r["start"] * 30 and q[0] in points
+                        ),
+                        None,
+                    )
+                    if shot:
+                        # Fixed card in the top-right corner, bright yellow figure.
+                        who = shot[2] if len(shot) > 2 else ""
+                        value = f"{shot[1]} km/h"
+                        (ww, _), _ = cv.getTextSize(who, 0, 0.6, 2)
+                        (vw, _), _ = cv.getTextSize(value, 0, 0.8, 2)
+                        left = 1255 - 14 - vw - (ww + 12 if who else 0) - 14
+                        panel(canvas, left, 24, 1255, 66)
+                        if who:
+                            cv.putText(
+                                canvas, who, (left + 14, 53), 0, 0.6, (249, 243, 238), 2, cv.LINE_AA
+                            )
+                        org = (1255 - 14 - vw, 54)
+                        cv.putText(canvas, value, org, 0, 0.8, (10, 40, 60), 5, cv.LINE_AA)
+                        cv.putText(canvas, value, org, 0, 0.8, (61, 226, 255), 2, cv.LINE_AA)
                     if land and f >= at:
                         p = tuple(round(x) for x in land[1:])
                         cv.circle(canvas, p, 19, (100, 255, 225), 3, cv.LINE_AA)
@@ -124,27 +155,34 @@ def encode(src, dest, info):
                             2,
                             cv.LINE_AA,
                         )
-                    cv.rectangle(canvas, (25, 24), (201, 136), (37, 28, 20), -1)
-                    for j, (label, val) in enumerate([("A", a), ("B", b)]):
-                        y = 58 + 35 * j
-                        cv.circle(canvas, (43, y - 8), 6, [(209, 167, 40), (49, 118, 223)][j], -1)
-                        cv.putText(
-                            canvas,
-                            f"{label}  {val:>4}",
-                            (58, y),
-                            0,
-                            0.85,
-                            (250, 250, 250),
-                            2,
-                            cv.LINE_AA,
-                        )
+                    # Horizontal scoreboard "A 00 : 01 B" on a translucent card.
+                    left_score, right_score = f"{a:02d}", f"{b:02d}"
+                    (lw, _), _ = cv.getTextSize(left_score, 0, 1.05, 2)
+                    (rw, _), _ = cv.getTextSize(right_score, 0, 1.05, 2)
+                    x = 25
+                    board = 14 + 12 + 8 + 20 + 12 + lw + 30 + rw + 12 + 20 + 8 + 12 + 14
+                    panel(canvas, x, 24, x + board, 98)
+                    white = (250, 250, 250)
+                    cx = x + 14 + 6
+                    cv.circle(canvas, (cx, 50), 6, (209, 167, 40), -1, cv.LINE_AA)
+                    cv.putText(canvas, "A", (cx + 14, 58), 0, 0.7, white, 2, cv.LINE_AA)
+                    sx = cx + 14 + 20 + 12
+                    cv.putText(canvas, left_score, (sx, 62), 0, 1.05, white, 2, cv.LINE_AA)
+                    cv.putText(
+                        canvas, ":", (sx + lw + 9, 59), 0, 0.95, (104, 246, 193), 2, cv.LINE_AA
+                    )
+                    rx = sx + lw + 30
+                    cv.putText(canvas, right_score, (rx, 62), 0, 1.05, white, 2, cv.LINE_AA)
+                    bx = rx + rw + 12
+                    cv.putText(canvas, "B", (bx, 58), 0, 0.7, white, 2, cv.LINE_AA)
+                    cv.rectangle(canvas, (bx + 22, 44), (bx + 33, 55), (49, 118, 223), -1)
                     cv.putText(
                         canvas,
                         "RALLY %02d%s" % (idx + 1, "  *" if uncertain else ""),
-                        (38, 122),
+                        (x + 14, 88),
                         0,
-                        0.57,
-                        (197, 188, 160),
+                        0.5,
+                        (225, 215, 200),
                         1,
                         cv.LINE_AA,
                     )

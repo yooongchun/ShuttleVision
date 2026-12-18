@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>ShuttleVision · 比赛复盘</title>
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/insights.css" />
     <link rel="icon" href="data:," />
   </head>
   <body>
@@ -41,11 +42,13 @@
           <div id="stage">
             <video id="v" playsinline preload="auto"></video><canvas id="overlay"></canvas>
             <div id="score">
-              <div><i></i>A 近场 <b id="a">0</b></div>
-              <div><i></i>B 远场 <b id="b">0</b></div>
+              <div class="line">
+                <span class="team" title="A 近场"><i></i>A</span><b id="a">00</b><em>:</em
+                ><b id="b">00</b><span class="team" title="B 远场">B<i></i></span>
+              </div>
               <small id="flag"></small>
             </div>
-            <span id="badge"></span><span id="hint" hidden></span>
+            <span id="badge"></span><span id="launch" hidden></span><span id="hint" hidden></span>
           </div>
           <div class="controls">
             <div class="bar">
@@ -72,7 +75,9 @@
                 <option>1.5</option>
                 <option>2</option></select
               ><button id="loop">单回合</button><button id="only" class="on">跳过间歇</button
-              ><button id="tail" class="on">拖尾</button><button id="full" title="全屏回放">⛶</button>
+              ><button id="tail" class="on">拖尾</button
+              ><button id="speedTag" class="on" title="在击球后显示估算初速度 V">初速</button
+              ><button id="full" title="全屏回放">⛶</button>
             </div>
           </div>
         </section>
@@ -153,7 +158,7 @@
               <tbody id="rows"></tbody>
             </table>
           </div>
-          <div class="foot">空格 播放　← → 逐帧　↑ ↓ 切换回合　T 拖尾　R 循环　Esc 取消标注</div>
+          <div class="foot">空格 播放　← → 逐帧　↑ ↓ 切换回合　T 拖尾　V 初速　R 循环　Esc 取消标注</div>
         </section>
         <section class="summary">
           <div class="flex cap">
@@ -166,6 +171,33 @@
           <div id="zones" hidden></div>
         </section>
       </div>
+      <section id="lab">
+        <div class="cap flex">
+          <h2>训练复盘</h2>
+          <select id="scope" aria-label="分析范围"></select
+          ><select id="athlete" aria-label="运动员"></select>
+          <div class="space"></div>
+          <button id="print">打印 / PDF</button><button id="download">下载报告</button>
+        </div>
+        <div id="insightBody"></div>
+        <div class="cap flex">
+          <h2>回合集锦</h2>
+          <select id="preset" aria-label="集锦类型">
+            <option value="length">最长三段</option>
+            <option value="hits">最多拍三段</option>
+            <option value="A">A 队确认得分</option>
+            <option value="B">B 队确认得分</option>
+            <option value="attack">包含下压候选</option>
+            <option value="custom">自选</option>
+          </select>
+          <div id="clipList" class="flex"></div>
+          <button id="montage">导出集锦 MP4</button>
+        </div>
+        <details>
+          <summary>历史比赛对比</summary>
+          <div id="historyRows" class="scroll"></div>
+        </details>
+      </section>
       <div class="bottom">
         30 fps 回放副本 · 轨迹为运动候选，不代表逐帧识别成功。比分按片段累计，估分和待定须复核。3D
         仅展示可拟合段，非测速或判线依据。
@@ -244,6 +276,7 @@
     </style>
     <script src="/court.js"></script>
     <script src="/players.js"></script>
+    <script src="/insights.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

@@ -121,7 +121,7 @@ $('file').onchange = () => {
   if (!canEnhance) return upload('opencv');
   $('formTitle').textContent = '选择本地追踪方式';
   $('fields').innerHTML =
-    '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select><p>精细模式使用本机 CPU，耗时取决于设备性能。可先快速分析，再单独生成增强副本。</p>';
+    '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select><p>精细模式优先使用本机加速设备，耗时取决于设备性能。可先快速分析，再单独生成增强副本。</p>';
   $('form').returnValue = '';
   $('form').onclose = () => {
     if ($('form').returnValue === 'apply') upload($('engine').value);
@@ -146,7 +146,7 @@ function trackerUI() {
   $('compare').hidden = !t;
   $('enhance').hidden = !!t || !canEnhance;
   $('trackingNote').textContent = t
-    ? `候选帧 ${t.baseFrames} → ${data.points.length}　·　模型推理 ${Math.round(t.seconds)} 秒`
+    ? `${t.backend || 'OpenCV CPU'} · 候选帧 ${t.baseFrames} → ${data.points.length}　·　模型推理 ${Math.round(t.seconds)} 秒`
     : canEnhance
       ? '本地分析 · 增强副本不改原记录'
       : '未安装 TrackNet 模型 · 可用 OpenCV 快速分析';
@@ -168,7 +168,7 @@ $('export').onclick = () => {
   video.pause();
   $('formTitle').textContent = '导出所选回合';
   $('fields').innerHTML =
-    '<select id="exportKind"><option value="render">轨迹版 · 比分、拖尾、落点</option><option value="export">纯对抗 · 无叠加</option></select><p>保留原声。轨迹版使用该记录的分析轨迹，不受对比开关影响。* 表示比分有未决或估分，LAND? 表示候选落点。</p>';
+    '<select id="exportKind"><option value="render">轨迹版 · 比分、拖尾、初速、落点</option><option value="export">纯对抗 · 无叠加</option></select><p>保留原声。轨迹版使用该记录的分析轨迹，不受对比开关影响。* 表示比分有未决或估分，LAND? 表示候选落点。</p>';
   $('form').returnValue = '';
   $('form').onclose = () => {
     if ($('form').returnValue !== 'apply') return;
@@ -192,7 +192,15 @@ $('json').onclick = () => {
 };
 function patch() {
   const { initial, doubles, corners, rallies } = data;
-  return structuredClone({ initial, doubles, corners, rallies });
+  return structuredClone({
+    initial,
+    doubles,
+    corners,
+    rallies,
+    target: data.target || 0,
+    reference: data.reference || 0,
+    compensate: !!data.camera?.length,
+  });
 }
 async function update(fn, back = false) {
   const prev = patch(),
@@ -260,18 +268,16 @@ function jumpHit(step) {
 }
 $('hitPrev').onclick = () => jumpHit(-1);
 $('hitNext').onclick = () => jumpHit(1);
-function score(n) {
-  let [a, b] = data.initial,
-    unknown = 0,
-    est = 0;
-  for (const r of rows().slice(0, n)) {
-    const w = winner(r);
-    if (w === 'A') a++;
-    if (w === 'B') b++;
-    if (w === '?') unknown++;
-    if (!r.winner && r.suggestion) est++;
-  }
-  return { a, b, unknown, est, mark: unknown ? ' *' : est ? ' ≈' : '' };
+function score(n, before = false) {
+  const entry = before ? data.timeline?.[n]?.before : data.timeline?.[n - 1]?.after;
+  const state = entry || {
+    a: data.initial[0],
+    b: data.initial[1],
+    games: [0, 0],
+    unknown: 0,
+    estimated: 0,
+  };
+  return { ...state, est: state.estimated, mark: state.unknown ? ' *' : state.estimated ? ' ≈' : '' };
 }
 function refresh() {
   trackerUI();
@@ -298,8 +304,14 @@ function refresh() {
       `${clock(r.start)} – ${clock(r.end)}`,
       `${(r.end - r.start).toFixed(1)} s`,
       j - k,
-      w === '?' ? '待确认' : w === '-' ? '不计分' : w + (r.winner ? '' : ' · 估'),
-      `${s.a} : ${s.b}${s.mark}`,
+      data.timeline?.[i]?.finished
+        ? '比赛已结束'
+        : w === '?'
+          ? '待确认'
+          : w === '-'
+            ? '不计分'
+            : (data.target ? '队' + data.timeline[i].team : w) + (r.winner ? '' : ' · 估'),
+      `${data.target ? s.games.join('–') + ' 局 · ' : ''}${s.a} : ${s.b}${s.mark}`,
     ]) {
       const td = document.createElement('td');
       td.textContent = txt;
@@ -321,13 +333,14 @@ function refresh() {
       ['已选回合时长', total.toFixed(1) + ' s'],
       ['平均回合时长', (total / all.length).toFixed(1) + ' s'],
       ['最长回合', Math.max(...all.map((r) => r.end - r.start)).toFixed(1) + ' s'],
-      ['累计比分', `${s.a} : ${s.b}${s.mark}`],
+      ['累计比分', `${data.target ? s.games.join('–') + ' 局 · ' : ''}${s.a} : ${s.b}${s.mark}`],
     ]
       .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`)
       .join('') +
     `<p>原片 ${clock(data.duration)}　·　球影候选 ${data.points.length} 帧　·　拟合 ${data.xyz.length} 帧<br>* 含未决回合　≈ 含估分　·　时长含剪辑余量</p>`;
   heatmap();
   select(idx);
+  loadInsights();
   dirty = true;
 }
 function heatmap() {
@@ -418,7 +431,7 @@ video.onplay = () => ($('play').textContent = 'Ⅱ');
 video.onpause = () => ($('play').textContent = '▶');
 video.onerror = () => notify('无法解码回放，请检查浏览器是否支持 H.264/AAC 格式的 MP4');
 $('speed').onchange = (e) => (video.playbackRate = +e.target.value);
-for (let k of ['only', 'loop', 'tail'])
+for (let k of ['only', 'loop', 'tail', 'speedTag'])
   $(k).onclick = () => {
     $(k).classList.toggle('on');
     dirty = true;
@@ -454,14 +467,18 @@ function render() {
     } else if (t < current().start && active('only')) return goto(idx);
   }
   const r = current(),
-    s = score(idx + Number(t >= (r.land ? r.land[0] / 30 : r.end - 0.04)));
-  $('a').textContent = s.a;
-  $('b').textContent = s.b;
+    s = t >= (r.land ? r.land[0] / 30 : r.end - 0.04) ? score(idx + 1) : score(idx, true);
+  const two = (n) => String(n).padStart(2, '0');
+  $('a').textContent = two(s.swapped ? s.b : s.a);
+  $('b').textContent = two(s.swapped ? s.a : s.b);
   $('flag').textContent = s.unknown
     ? `待定 ${s.unknown} · 估分 ${s.est}`
     : s.est
       ? '含估分 · 待复核'
       : '片段累计';
+  if (data.target)
+    $('flag').textContent =
+      `局 ${s.games.join(':')} · 近场为队${s.swapped ? 'B' : 'A'}${s.mark} ${s.server ? '发球 ' + s.server : ''}`;
   $('time').textContent = `${clock(t)} / ${clock(data.duration)}`;
   $('seek').value = t;
   $('badge').textContent =
@@ -489,9 +506,9 @@ function draw(f, r) {
   c.translate(x0, y0);
   c.scale(k, k);
   c.lineCap = 'round';
-  const pt = (x, y, radius, color) => {
+  const pt = (x, y, radius, color, width = 2.6) => {
     c.strokeStyle = color;
-    c.lineWidth = 2.6;
+    c.lineWidth = width;
     c.beginPath();
     c.arc(x, y, radius, 0, 7);
     c.stroke();
@@ -510,22 +527,25 @@ function draw(f, r) {
         c.moveTo(prev[1], prev[2]);
         c.lineTo(x, y);
         c.setLineDash(i - prev[0] > 1 ? [4, 5] : []);
-        c.strokeStyle = '#18211899';
-        c.lineWidth = alpha * 5 + 2;
+        // Thin core with a hairline dark edge so it stays legible on bright floors.
+        const core = 0.9 + alpha * 1.5;
+        c.strokeStyle = '#18211880';
+        c.lineWidth = core + 1.3;
         c.stroke();
         c.strokeStyle = '#ddff65';
-        c.lineWidth = alpha * 5;
+        c.lineWidth = core;
         c.stroke();
         c.setLineDash([]);
       }
       if (i === f) {
-        pt(x, y, 13, '#142223');
-        pt(x, y, 11, '#edff76');
+        pt(x, y, 9.5, '#142223', 3.2);
+        pt(x, y, 9.5, '#edff76', 1.6);
       }
       prev = a;
     }
     c.globalAlpha = 1;
   }
+  drawLaunch(c, f, r);
   if (r.land && f >= r.land[0] && f <= r.end * 30 + 1) {
     const [at, x, y] = r.land;
     c.setLineDash(r.verified ? [] : [6, 5]);
@@ -542,6 +562,7 @@ function draw(f, r) {
   if (mode === 'court') {
     c.beginPath();
     marks.forEach(([x, y]) => c.lineTo(x, y));
+    if (marks.length === 4) c.closePath();
     c.strokeStyle = '#dbff80';
     c.stroke();
     marks.forEach(([x, y]) => pt(x, y, 7, '#dbff80'));
@@ -562,7 +583,8 @@ function mark(key) {
   $('hint').hidden = false;
   hint();
 }
-let useService = false;
+let useService = false,
+  compensate = false;
 // Convert the visible inner rectangle into equivalent outer corners. Perspective
 // interpolation is essential here: linear extrapolation gives wrong floor positions.
 function extendService(points) {
@@ -597,11 +619,29 @@ $('calibrate').onclick = () => {
   video.pause();
   $('formTitle').textContent = '选择场地标定方式';
   $('fields').innerHTML =
-    '<p>请选择四个交点都能看清的矩形。按远左、远右、近右、近左的顺序点击。一个视频使用同一套标定，适合固定机位。</p><select id="method"><option>两条底线 × 双打边线</option><option>两条前发球线 × 双打边线</option></select><p>标定后重新估算球路和未锁定的得分。需几秒至数分钟。</p>';
+    '<p>请选择四个交点都能看清的矩形。按远左、远右、近右、近左的顺序点击。请在当前画面标定。</p><select id="method"><option>两条底线 × 双打边线</option><option>两条前发球线 × 双打边线</option><option>自动寻找完整场线（实验）</option></select><label>补偿镜头平移和缩放<input type="checkbox" id="moving"></label><p>标定后重新估算球路和未锁定的得分。需几秒至数分钟。</p>';
   $('form').returnValue = '';
   $('form').showModal();
   $('form').onclose = () => {
     if ($('form').returnValue === 'apply') {
+      compensate = $('moving').checked;
+      if ($('method').selectedIndex === 2) {
+        const at = frame();
+        return run(async () => {
+          const result = await api(id + '/court?frame=' + at);
+          if (!result) return notify('场线证据不足，请手动标定');
+          marks = result.corners;
+          mode = 'court';
+          draw(at, current());
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const accept = confirm('检查绿色轮廓是否对齐双打外线，确认后应用。');
+          cancel();
+          if (accept)
+            await update((t) =>
+              Object.assign(t, { corners: result.corners, reference: at, compensate }),
+            );
+        });
+      }
       useService = $('method').selectedIndex === 1;
       mark('court');
     }
@@ -630,7 +670,7 @@ overlay.onclick = (e) => {
         return notify(e.message);
       }
     }
-    update((t) => (t.corners = corners));
+    update((t) => Object.assign(t, { corners, reference: frame(), compensate }));
   } else {
     cancel();
     update((t, r) => {
@@ -686,7 +726,7 @@ function form(settings) {
       )
       .join('') +
     (settings
-      ? `<label>采用双打边线<input type="checkbox" id="double" ${data.doubles ? 'checked' : ''}></label>`
+      ? `<label>双打（四人追踪）<input type="checkbox" id="double" ${data.doubles ? 'checked' : ''}></label><label>赛制<select id=target>${[0, 11, 15, 21].map((n) => `<option value=${n} ${(data.target || 0) === n ? 'selected' : ''}>${n ? n + ' 分 · 三局两胜' : '片段累计'}</option>`).join('')}</select></label><p>得分按钮始终指物理近/远场。跨局依规则换边，未决分请先补齐。</p>`
       : '<p>区间不得重叠。移出区间的落点将被清除。</p>');
   $('form').returnValue = '';
   $('form').showModal();
@@ -698,6 +738,7 @@ function form(settings) {
       if (settings) {
         t.initial = [a, b];
         t.doubles = $('double').checked;
+        t.target = +$('target').value;
       } else {
         r.start = a;
         r.end = b;
@@ -732,6 +773,7 @@ document.onkeydown = (e) => {
       a: 'hitPrev',
       d: 'hitNext',
       t: 'tail',
+      v: 'speedTag',
       r: 'loop',
     }[key];
     if (!target) return;

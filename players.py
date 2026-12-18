@@ -2,6 +2,7 @@
 
 import math
 import time
+from inference import progress
 import vision as v
 from vision import cv, np
 
@@ -34,11 +35,18 @@ def detect(net, frame):
         joints[:, :2] = (joints[:, :2] - [ox, oy]) * (1280 / sw)
         if np.mean(joints[[5, 6, 11, 12], 2]) < 0.32:
             continue
+        # Sample shirt colour inside the shoulder/hip polygon, not the whole box.
+        torso = (joints[[5, 6, 12, 11], :2] * (w / 1280)).astype(np.int32)
+        center = torso.mean(axis=0)
+        region = np.zeros((h, w), np.uint8)
+        cv.fillConvexPoly(region, ((torso + center) * 0.5).astype(np.int32), 255)
+        colour = list(cv.mean(frame, mask=region)[:3])
         result.append(
             [
                 round(float(row[4]), 3),
                 np.round(box.astype(float), 1).tolist(),
                 joints.round(2).tolist(),
+                [round(c, 1) for c in colour],
             ]
         )
     return result
@@ -57,6 +65,14 @@ def far_region(info):
         return None
     x, y = np.min(corners, axis=0)
     u, w = np.max(corners, axis=0)
+    if info.get("doubles"):
+        # Reuse a generous crop for both far-side athletes, including lateral lunges.
+        return [
+            max(0, int(x - 90)),
+            max(0, int(y - 70)),
+            min(1280, int(u + 90)),
+            min(int(info["height"]), int(w + 55)),
+        ]
     return [
         max(0, int(x - 45)),
         max(0, int(y - 35)),
@@ -76,14 +92,14 @@ def zoom_detect(net, frame, region):
     scale = zoom.shape[1] / frame.shape[1]
     offset = np.array([left / s, top / s])
     result = []
-    for score, box, points in detect(net, zoom):
+    for score, box, points, colour in detect(net, zoom):
         box = np.array(box) * scale
         box[:2] += offset
         if box[3] < 60:
             continue
         j = np.array(points)
         j[:, :2] = j[:, :2] * scale + offset
-        result.append([score, box.round(1).tolist(), j.round(2).tolist()])
+        result.append([score, box.round(1).tolist(), j.round(2).tolist(), colour])
     return result
 
 
@@ -103,13 +119,16 @@ def infer(path, report, region=None, zoom_only=False):
             people = [] if zoom_only else detect(net, frame)
             out.append(people + zoom_detect(net, frame, region))
             if len(out) % 24 == 0:
-                report(3 + int(83 * len(out) / max(n, 1)), f"人体姿态 · {len(out)} / {n} 帧")
+                report(
+                    3 + int(83 * len(out) / max(n, 1)),
+                    "姿态 · " + progress(net, start, len(out), n),
+                )
     finally:
         cap.release()
         cv.setNumThreads(old)
     if not out or len(out) != n:
         raise ValueError("回放副本解码不完整")
-    return dict(frames=out, seconds=round(time.monotonic() - start, 2))
+    return dict(frames=out, seconds=round(time.monotonic() - start, 2), backend=net.backend)
 
 
 def project(H, z, x, y, h=0):
@@ -118,7 +137,7 @@ def project(H, z, x, y, h=0):
 
 
 def candidates(info, people, H, z):
-    for q, (bx, by, bw, bh), points in people:
+    for q, (bx, by, bw, bh), points, *extra in people:
         j = np.array(points)
         ankles = j[15:17]
         visible = ankles[:, 2] > 0.28
@@ -144,43 +163,71 @@ def candidates(info, people, H, z):
             - 0.23 * max(0, abs(y) - 6.7)
             - 0.20 * max(0, abs(x) - 2.75)
         )
-        yield rank, np.array([x, y]), j, torso, unit
+        yield rank, np.array([x, y]), j, torso, unit, np.array(extra[0], float) if extra else None
 
 
 def associate(info, frames, H, z):
-    tracks = [{}, {}]
+    from scipy.optimize import linear_sum_assignment
+
+    count = 4 if info.get("doubles") else 2
+    tracks = [{} for _ in range(count)]
     cuts = set(info["cuts"])
-    previous = [None, None]
+    memory = {}
+    colours = {}
     for f, people in enumerate(frames):
         if f in cuts:
-            previous = [None, None]
+            memory.clear()
             continue
-        options = list(candidates(info, people, H, z))
-        used = []
-        for side, sign in enumerate((-1, 1)):
-            best = 0.29
-            pick = None
-            prior = previous[side]
-            for rank, xy, j, torso, unit in options:
-                if xy[1] * sign < -0.15:
+        options = []
+        for item in sorted(candidates(info, people, H, z), key=lambda q: -q[0]):
+            rank, xy, j, torso, unit, colour = item
+            if any(np.linalg.norm(torso - t[3]) < 0.42 * max(t[4], unit) for t in options):
+                continue
+            options.append(item)
+        costs = np.full((count, len(options) + count), 0.94)
+        for slot in range(count):
+            prior = memory.get(slot)
+            sign = 1 if slot % 2 else -1
+            for k, (rank, xy, j, torso, unit, colour) in enumerate(options):
+                if xy[1] * sign < -0.12:
                     continue
-                if any(np.linalg.norm(torso - other) < unit * 0.48 for other in used):
-                    continue
-                score = rank
-                if prior and f - prior[0] < 15:
+                cost = 1.22 - rank
+                if prior and f - prior[0] < 18:
                     dt = f - prior[0]
-                    move = np.linalg.norm(torso - prior[1]) / unit
-                    if move > 0.55 + 0.19 * dt:
+                    move = np.linalg.norm(torso - prior[1] - prior[3] * min(dt, 3)) / unit
+                    if move > 0.58 + 0.18 * dt:
                         continue
-                    score -= 0.38 * move + 0.06 * np.linalg.norm(prior[2] - xy)
-                if score > best:
-                    pick = xy, j, torso
-                    best = score
-            if pick is not None:
-                xy, j, torso = pick
-                tracks[side][f] = [xy, j, False]
-                previous[side] = (f, torso, xy)
-                used.append(torso)
+                    cost += 0.45 * move + 0.09 * np.linalg.norm(xy - prior[2]) - 0.15
+                if count == 4 and slot in colours and colour is not None:
+                    diff = colour - colours[slot]
+                    cost += min(1.6, np.linalg.norm(diff) / 235 + np.std(diff) / 35)
+                    other = colours.get(slot ^ 2)
+                    if other is not None:
+                        delta = other - colours[slot]
+                        chroma = delta - delta.mean()
+                        if np.linalg.norm(chroma) > 12 and np.dot(diff, chroma) > 0.72 * (
+                            chroma @ chroma
+                        ):
+                            cost += 0.6
+                if count == 4 and slot not in colours:
+                    cost += 0.025 * xy[0] * (1 if slot < 2 else -1)
+                costs[slot, k] = cost
+        for slot, k in zip(*linear_sum_assignment(costs)):
+            if k >= len(options) or costs[slot, k] >= 0.94:
+                continue
+            rank, xy, j, torso, unit, colour = options[k]
+            prev = memory.get(slot)
+            vel = (
+                (torso - prev[1]) * 0.55 + prev[3] * 0.45
+                if prev and prev[0] == f - 1
+                else np.zeros(2)
+            )
+            tracks[slot][f] = [xy, j, False]
+            memory[slot] = (f, torso, xy, vel)
+            if colour is not None and rank > 0.78:
+                colours[slot] = (
+                    colour if slot not in colours else 0.97 * colours[slot] + 0.03 * colour
+                )
     return tracks
 
 
@@ -271,7 +318,7 @@ def contacts(info, tracks):
         sound = any(abs(t * 30 - f) < 6 for t in info["audio"])
         if cos > 0.35 and not (sound and cos < 0.8):
             continue
-        if math.hypot(x - u, y - w) > 145 * (g - f):
+        if math.hypot(x - u, y - w) > (190 if sound else 145) * (g - f):
             continue
         # The vertex can lie on either side of the frame boundary.
         best = None
@@ -313,7 +360,7 @@ def contact_targets(events, tracks, info, H, z, camera):
         if not row or frame not in balls:
             continue
         wrist = np.array(row[5][hand])
-        direction = 1 if side == 0 else -1
+        direction = 1 if side % 2 == 0 else -1
         origin = wrist[:2] + [0, 0.3 * direction]
         front = origin - camera[:2]
         across = np.array([front[1], -front[0]]) / max(1e-6, np.linalg.norm(front))
@@ -370,7 +417,25 @@ def build(info, raw, report):
     H, z = v.geometry(info["corners"], info["height"])
     camera = -np.linalg.solve(np.column_stack((H[:, :2], z)), H[:, 2])
     report(87, "剔除场外目标 · 关联近场与远场")
-    tracks = associate(info, raw["frames"], H, z)
+    import camera as cam
+
+    mats = cam.matrices(info)
+
+    def detections():
+        for f, people in enumerate(raw["frames"]):
+            if mats is None:
+                yield people
+                continue
+            norm = []
+            for score, box, body, *more in people:
+                j = np.array(body)
+                j[:, :2] = cam.unwarp(mats, f, j[:, :2])
+                scale = np.linalg.norm(mats[f, 0, :2])
+                norm.append([score, np.array(box) / scale, j, *more])
+            yield norm
+
+    tracks = associate(info, detections(), H, z)
+    info = cam.stable(info)
     cuts = set(info["cuts"])
     for track in tracks:
         smooth(track, cuts)
@@ -379,11 +444,14 @@ def build(info, raw, report):
     events = contacts(info, tracks)
     result = []
     for side, track in enumerate(tracks):
-        report(91 + side * 4, "估计三维关节 · " + ("A 近场" if not side else "B 远场"))
+        report(91 + side * 2, f"估计三维关节 · {side + 1}/{len(tracks)}")
         rows = []
         for i in sorted(track):
             xy, j, filled = track[i]
-            body = lift(H, z, camera, xy, j, side)
+            body = lift(H, z, camera, xy, j, side % 2)
+            if mats is not None:
+                j = j.copy()
+                j[:, :2] = j[:, :2] @ mats[i, :, :2].T + mats[i, :, 2]
             rows.append(
                 [
                     int(i),
@@ -398,6 +466,9 @@ def build(info, raw, report):
     targets = contact_targets(events, by_frame, info, H, z, camera)
     return dict(
         model="YOLOv8n-pose",
+        backend=raw.get("backend", "OpenCV CPU"),
+        doubles=bool(info.get("doubles")),
+        camera=info.get("camera", []),
         seconds=round(raw["seconds"], 2),
         corners=info["corners"],
         tracks=result,

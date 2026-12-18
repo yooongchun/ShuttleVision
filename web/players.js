@@ -21,12 +21,19 @@ const limbs = [
 ];
 const midpoint = (a, b) => a.map((x, i) => (x + b[i]) / 2);
 const mix3 = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t);
+const playerLabel = (i) => (i % 2 ? 'B' : 'A') + (data.doubles ? (i < 2 ? '1' : '2') : '');
 const teamColor = (i) =>
   getComputedStyle(document.documentElement)
-    .getPropertyValue(i ? '--b' : '--a')
+    .getPropertyValue(i % 2 ? '--b' : '--a')
     .trim();
 function syncPose() {
-  pose = rawPose && JSON.stringify(rawPose.corners) === JSON.stringify(data.corners) ? rawPose : null;
+  pose =
+    rawPose &&
+    !!rawPose.doubles === !!data.doubles &&
+    JSON.stringify(rawPose.camera || []) === JSON.stringify(data.camera || []) &&
+    JSON.stringify(rawPose.corners) === JSON.stringify(data.corners)
+      ? rawPose
+      : null;
   tracks = pose ? pose.tracks.map((rows) => new Map(rows.map((r) => [r[0], r]))) : [];
   rig = new Map((pose?.rig || []).map((r) => [r[0], r.slice(1)]));
   swingList = (pose?.events || []).filter((e) =>
@@ -35,17 +42,23 @@ function syncPose() {
   for (const b of ['bones', 'figures', 'paths', 'swings']) $(b).hidden = !pose;
   $('swings').replaceChildren(
     new Option(`挥拍候选 · ${swingList.length} 次`, ''),
-    ...swingList.map(([f, s]) => new Option(`${s ? 'B 远场' : 'A 近场'}　${clock(f / 30)}`, f)),
+    ...swingList.map(([f, s]) => new Option(`${playerLabel(s)}　${clock(f / 30)}`, f)),
   );
   $('runPose').disabled = !data.corners || !canPose;
-  $('runPose').textContent = !canPose ? '未安装姿态模型' : pose ? '重算姿态' : '分析单打姿态';
+  $('runPose').textContent = !canPose
+    ? '未安装姿态模型'
+    : pose
+      ? '重算姿态'
+      : data.doubles
+        ? '分析双打姿态'
+        : '分析单打姿态';
   $('poseNote').textContent = pose
-    ? `单打 · ${pose.model}　近场 A ${tracks[0].size} 帧 / 远场 B ${tracks[1].size} 帧（含短时插值）　·　球拍方向、击球时刻与单目深度为估算。`
+    ? `${pose.backend || 'OpenCV CPU'} · ${tracks.map((t, k) => playerLabel(k) + ' ' + t.size + ' 帧').join(' / ')}（含短时插值） · ${data.doubles ? '双打实验模式，交叉遮挡时编号可能互换。' : ''}手腕、拍头方向与深度为估算。`
     : !data.corners
-      ? '请先标定球场，再分析单打双方。'
+      ? '请先标定球场。'
       : rawPose
-        ? '场地标定已变化，请重新分析姿态。'
-        : '按近场 A、远场 B 各跟踪一人；适合固定机位单打。';
+        ? '场地标定或人数已变化，请重新分析姿态。'
+        : '在场地设置中切换单双打。';
   $('poseLive').textContent = '';
   dirty = true;
 }
@@ -73,7 +86,7 @@ function initPlayers() {
     video.pause();
     if (
       !confirm(
-        '按近、远半场各追踪一名球员。CPU 分析可能需要较长时间，请保持服务运行。完成后更新本场姿态，不改动比分和轨迹。继续？',
+        '按单双打设置追踪双方。分析可能需要较长时间，请保持服务运行。完成后更新本场姿态，不改动比分和轨迹。继续？',
       )
     )
       return;
@@ -89,6 +102,7 @@ function initPlayers() {
       }
       rawPose = await api(id + '/players');
       syncPose();
+      loadInsights();
       notify('姿态分析已保存');
     });
   };
@@ -100,7 +114,7 @@ function showMotion(f) {
   if (!pose) return;
   const labels = tracks.map((track, i) => {
     const player = track.get(f),
-      side = i ? 'B' : 'A';
+      side = playerLabel(i);
     if (!player) return side + ' 暂不可见';
     const event = nearbySwing(f, i, 3);
     return `${side} ${event ? '· 疑似击球' : `${player[1].toFixed(1)}, ${player[2].toFixed(1)} m`}${player[3] ? ' · 插值' : ''}`;
@@ -150,12 +164,12 @@ function drawPlayers2D(c, f) {
     const x = shoulder[0] - 17,
       y = Math.max(5, topY - 40);
     c.fillStyle = '#101923ee';
-    c.fillRect(x, y, event ? 100 : 36, 28);
+    c.fillRect(x, y, event ? 112 : 44, 28);
     c.fillStyle = color;
     c.fillRect(x, y, 5, 28);
     c.font = 'bold 17px Microsoft YaHei';
     c.fillStyle = '#fff';
-    c.fillText((side ? 'B' : 'A') + (event ? ' · 挥拍' : ''), x + 11, y + 20);
+    c.fillText(playerLabel(side) + (event ? ' · 挥拍' : ''), x + 11, y + 20);
   });
   c.restore();
 }
@@ -212,7 +226,7 @@ function drawPlayers3D(c, f, p, k, line, r) {
     c.font = 'bold 12px Segoe UI';
     c.textAlign = 'center';
     c.fillStyle = '#fff';
-    c.fillText(side ? 'B' : 'A', lx, ly + 16);
+    c.fillText(playerLabel(side), lx, ly + 16);
     if (!event) return;
     const [at, , hand, ...target] = event,
       wrist = b[hand],

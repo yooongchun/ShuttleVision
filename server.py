@@ -15,6 +15,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vision as v
+import camera
+import scoring
 from runtime_paths import sha256_file
 
 WEB = v.ROOT / "web"
@@ -42,7 +44,7 @@ def analyse_players(d, job):
             a = load(d)
             if not a["corners"]:
                 raise ValueError("请先标定场地")
-            report(2, "加载单打姿态模型")
+            report(2, "加载运动员姿态模型")
             raw = players.infer(d / "video.mp4", report, players.far_region(a))
             out = players.build(a, raw, report)
             v.save(d / "players.json", out)
@@ -79,7 +81,7 @@ def analyse(d, name, engine="opencv", source=None):
                 )
                 out = v.detect(dest, progress)
             if engine == "tracknet":
-                report(33, "加载 TrackNetV3 · 本地 CPU 推理")
+                report(33, "加载 TrackNetV3 · 检查可用推理设备")
                 tracknet.combine(out, tracknet.infer(dest, out["height"], report), dest)
             if source:
                 report(91, "重新拟合三维轨迹")
@@ -104,12 +106,24 @@ def analyse(d, name, engine="opencv", source=None):
 def edit(d, patch):
     a = load(d)
     corners = patch["corners"]
-    if corners != a["corners"]:
+    reference = patch.get("reference", a.get("reference", 0))
+    compensate = bool(patch.get("compensate", bool(a.get("camera"))))
+    if (
+        corners != a["corners"]
+        or compensate != bool(a.get("camera"))
+        or reference != a.get("reference", 0)
+    ):
         if corners is not None and (
             len(corners) != 4
             or any(len(p) != 2 or not all(abs(x) < 5000 for x in p) for p in corners)
         ):
             raise ValueError("标定点无效")
+        if not isinstance(reference, int) or not 0 <= reference < round(a["duration"] * 30):
+            raise ValueError("标定帧无效")
+        a["reference"] = reference
+        a["camera"] = camera.follow(d / "video.mp4", a, reference) if compensate and corners else []
+        if compensate and corners and len(a["camera"]) < a["duration"] * 1.5:
+            raise ValueError("背景特征不足，无法补偿镜头，请分段或关闭补偿")
         a["xyz"] = v.reconstruct(a, corners) if corners else []
         a["corners"] = corners
     rows = patch["rallies"]
@@ -131,23 +145,55 @@ def edit(d, patch):
         type(x) == int and 0 <= x <= 999 for x in patch["initial"]
     ):
         raise ValueError("请输入有效的初始分")
-    a.update(initial=patch["initial"], doubles=bool(patch["doubles"]), rallies=rows)
+    a.update(
+        initial=patch["initial"],
+        doubles=bool(patch["doubles"]),
+        rallies=rows,
+        target=patch.get("target", a.get("target", 0)),
+    )
     v.save(d / "analysis.json", v.review(a))
     return a
 
 
-def export(d, overlay=False):
+def export(d, overlay=False, selection=None):
     a = load(d)
     clips = []
     src = d / "video.mp4"
-    target = d / ("highlight.mp4" if overlay else "rallies.mp4")
+    target = d / (
+        "clips.mp4" if selection is not None else "highlight.mp4" if overlay else "rallies.mp4"
+    )
+    if selection is not None:
+        if (
+            not isinstance(selection, list)
+            or not selection
+            or not all(type(i) == int and 0 <= i < len(a["rallies"]) for i in selection)
+        ):
+            raise ValueError("请选择有效的回合")
+        a["rallies"] = [a["rallies"][i] for i in sorted(set(selection))]
     # Each part starts on its own accurately decoded frame. Concatenate local names only.
     try:
         if overlay:
             from annotated import encode
 
             src = d / "overlay-temp.mp4"
-            encode(d / "video.mp4", src, a)
+            launches = []
+            pose_file = d / "players.json"
+            if pose_file.is_file():
+                from analysis import analyse as summarise
+
+                report = summarise(a, json.loads(pose_file.read_text(encoding="utf8")))
+                launches = sorted(
+                    (
+                        q["frame"],
+                        q["launch"],
+                        "AB"[q["player"] % 2]
+                        + (("1" if q["player"] < 2 else "2") if a.get("doubles") else ""),
+                    )
+                    for r in report["rallies"]
+                    for q in r["shots"]
+                    if q["launch"] is not None
+                )
+            encode(d / "video.mp4", src, a, launches)
         for i, r in enumerate(a["rallies"]):
             name = d / f"part{i}.mp4"
             clips.append(name)
@@ -250,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
                 "html": "text/html; charset=utf-8",
             }[p.suffix[1:]],
         )
-        if p.name in ("rallies.mp4", "highlight.mp4"):
+        if p.name in ("rallies.mp4", "highlight.mp4", "clips.mp4"):
             self.send_header("Content-Disposition", "attachment; filename=" + p.name)
         left = end - start + 1
         self.send_header("Content-Length", str(left))
@@ -270,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if self.headers.get("Host") != HOST:
             return self.send_error(403)
-        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|rallies|highlight)\.mp4", path)
+        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|rallies|highlight|clips)\.mp4", path)
         if not match:
             return self.send_error(404)
         self.file(v.DATA / match[1] / (match[2] + ".mp4"))
@@ -292,15 +338,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         path = urlsplit(self.path).path
         try:
-            if not post and path in ("/", "/app.js", "/court.js", "/players.js", "/app.css"):
+            if not post and path in (
+                "/",
+                "/app.js",
+                "/court.js",
+                "/players.js",
+                "/insights.js",
+                "/insights.css",
+                "/app.css",
+            ):
                 return self.file(WEB / (path[1:] or "index.html"))
             if path == "/api" and not post:
                 files = sorted(
                     v.DATA.glob("*/analysis.json"), key=lambda p: p.stat().st_mtime, reverse=True
                 )
-                return self.send(
-                    [dict(id=p.parent.name, name=load(p.parent)["name"]) for p in files]
-                )
+                library = []
+                for file in files:
+                    record = load(file.parent)
+                    timeline = scoring.timeline(record)
+                    library.append(
+                        dict(
+                            id=file.parent.name,
+                            name=record["name"],
+                            sha=record.get("sha"),
+                            doubles=record.get("doubles"),
+                            duration=record["duration"],
+                            count=len(timeline),
+                            score=timeline[-1]["after"] if timeline else None,
+                        )
+                    )
+                return self.send(library)
             n = int(self.headers.get("Content-Length", "0"))
             if path == "/engines" and not post:
                 return self.send(
@@ -333,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=analyse, args=(d, name, engine), daemon=True).start()
                 return self.send(d.name)
             m = re.fullmatch(
-                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|enhance|render|players)",
+                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|enhance|render|players|court|insights|montage|clips\.mp4)",
                 path,
             )
             if not m:
@@ -343,13 +410,32 @@ class Handler(BaseHTTPRequestHandler):
             if not post:
                 if op == "status":
                     return self.send(status.get(d.name, dict(percent=-1, text="任务已中断")))
+                if op == "insights":
+                    from analysis import analyse as summarise
+
+                    file = d / "players.json"
+                    pose = json.loads(file.read_text(encoding="utf8")) if file.is_file() else None
+                    return self.send(summarise(load(d), pose))
                 if op == "players":
                     file = d / "players.json"
                     return self.send(
                         json.loads(file.read_text(encoding="utf8")) if file.is_file() else None
                     )
                 if op == "analysis":
-                    return self.send(load(d))
+                    a = load(d)
+                    a["timeline"] = scoring.timeline(a)
+                    return self.send(a)
+                if op == "court":
+                    from urllib.parse import parse_qs
+
+                    at = int(parse_qs(urlsplit(self.path).query).get("frame", ["0"])[0])
+                    cap = v.capture(d / "video.mp4")
+                    try:
+                        cap.set(1, at)
+                        ok, b = cap.read()
+                        return self.send(camera.propose(b) if ok else None)
+                    finally:
+                        cap.release()
                 if op.endswith(".mp4"):
                     return self.file(d / op)
             elif op == "players":
@@ -373,6 +459,13 @@ class Handler(BaseHTTPRequestHandler):
                 status[new.name] = dict(percent=1, text="等待 TrackNet 分析")
                 threading.Thread(target=analyse, args=(new, "", "tracknet", d), daemon=True).start()
                 return self.send(new.name)
+            elif op == "montage" and 0 < n < 50000:
+                selection = json.loads(self.rfile.read(n))
+                if not isinstance(selection, list):
+                    raise ValueError("需要回合编号")
+                with lock:
+                    export(d, selection=selection)
+                return self.send(True)
             elif op in ("export", "render"):
                 with lock:
                     export(d, op == "render")
