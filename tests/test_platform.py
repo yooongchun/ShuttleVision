@@ -101,51 +101,73 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.request("/")[0], 200)
         self.assertEqual(json.loads(self.request("/api")[2]), [])
         src = self.root / "原片 sample.mp4"
-        v.ff(
-            [
-                "-f",
-                "lavfi",
-                "-i",
-                "color=size=320x180:duration=1:rate=30",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=1000:duration=1",
-                "-c:v",
-                "libx264",
-                "-c:a",
-                "aac",
-                src,
-            ]
-        )
-        status, _, body = self.request(
-            "/upload", "POST", src.read_bytes(), {"X-Name": "%E6%AF%94%E8%B5%9B.mp4"}
-        )
-        self.assertEqual(status, 200)
-        key = json.loads(body)
-        base = "/" + key + "/"
-        for _ in range(300):
-            state = json.loads(self.request(base + "status")[2])
-            if state["percent"] in (-1, 100):
-                break
-            time.sleep(0.1)
-        self.assertEqual(state["percent"], 100, state)
-        info = json.loads(self.request(base + "analysis")[2])
-        self.assertEqual(info["name"], "比赛.mp4")
-        self.assertEqual(info["duration"], 1)
-        for action, filename in [("export", "rallies.mp4"), ("render", "highlight.mp4")]:
-            with self.subTest(export=action):
-                self.assertEqual(self.request(base + action, "POST", b"")[0], 200)
-                self.assertEqual(
-                    self.request(base + filename, headers={"Range": "bytes=0-1"})[0], 206
+        # Import quality: compact fits the replay into 1280x720, original keeps the
+        # source resolution. Both keep the source frame rate.
+        cases = [
+            (30, "compact", "320x180", (1280, 720)),
+            (60, "compact", "320x180", (1280, 720)),
+            (30, "original", "1920x1080", (1920, 1080)),
+        ]
+        for rate, quality, source_size, size in cases:
+            with self.subTest(rate=rate, quality=quality):
+                v.ff(
+                    [
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color=size={source_size}:duration=1:rate={rate}",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "sine=frequency=1000:duration=1",
+                        "-c:v",
+                        "libx264",
+                        "-c:a",
+                        "aac",
+                        src,
+                    ]
                 )
-                path = self.root / key / filename
-                v.ff(["-xerror", "-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-"])
-                cap = v.capture(path)
-                try:
-                    self.assertEqual(round(cap.get(v.cv.CAP_PROP_FRAME_COUNT)), 30)
-                finally:
-                    cap.release()
+                status, _, body = self.request(
+                    "/upload",
+                    "POST",
+                    src.read_bytes(),
+                    {"X-Name": "%E6%AF%94%E8%B5%9B.mp4", "X-Quality": quality},
+                )
+                self.assertEqual(status, 200)
+                key = json.loads(body)
+                base = "/" + key + "/"
+                for _ in range(300):
+                    state = json.loads(self.request(base + "status")[2])
+                    if state["percent"] in (-1, 100):
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(state["percent"], 100, state)
+                info = json.loads(self.request(base + "analysis")[2])
+                self.assertEqual(info["name"], "比赛.mp4")
+                self.assertEqual(info["duration"], 1)
+                # The replay and every export keep the frame rate and size chosen at import.
+                self.assertEqual(info["fps"], rate)
+                self.assertEqual(info["quality"], quality)
+                self.assertEqual(info["size"], list(size))
+                for action, filename in [("export", "rallies.mp4"), ("render", "highlight.mp4")]:
+                    with self.subTest(export=action):
+                        self.assertEqual(self.request(base + action, "POST", b"")[0], 200)
+                        self.assertEqual(
+                            self.request(base + filename, headers={"Range": "bytes=0-1"})[0], 206
+                        )
+                        path = self.root / key / filename
+                        v.ff(
+                            ["-xerror", "-i", path, "-map", "0:v", "-map", "0:a", "-f", "null", "-"]
+                        )
+                        cap = v.capture(path)
+                        try:
+                            self.assertEqual(cap.get(v.cv.CAP_PROP_FPS), rate)
+                            width = cap.get(v.cv.CAP_PROP_FRAME_WIDTH)
+                            height = cap.get(v.cv.CAP_PROP_FRAME_HEIGHT)
+                            self.assertEqual((width, height), size)
+                            self.assertEqual(round(cap.get(v.cv.CAP_PROP_FRAME_COUNT)), rate)
+                        finally:
+                            cap.release()
 
 
 if __name__ == "__main__":

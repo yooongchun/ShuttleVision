@@ -20,7 +20,12 @@ const rows = () => data.rallies,
   active = (k) => $(k).classList.contains('on');
 const clock = (t) =>
   `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`;
-const frame = () => Math.round(video.currentTime * 30);
+// Frame numbers in a record are counted at the replay's own rate. nframes() and pace()
+// convert frame counts and per-frame amounts that were tuned at 30 fps.
+const fps = () => data.fps,
+  nframes = (n) => Math.max(1, Math.round((n * data.fps) / 30)),
+  pace = (amount) => (amount * 30) / data.fps;
+const frame = () => Math.round(video.currentTime * fps());
 function notify(text) {
   $('toast').textContent = text;
   $('toast').hidden = false;
@@ -90,6 +95,10 @@ async function load(target) {
     dirty = true;
   };
   $('seek').max = data.duration;
+  // The replay keeps the resolution and frame rate chosen at import.
+  $('replayInfo').textContent = data.size
+    ? `${data.quality === 'original' ? '原画质' : '压缩画质'}回放副本 ${data.size.join('×')} · ${+data.fps.toFixed(2)} fps · `
+    : '';
   refresh();
   if (!data.corners) notify('点「标定球场」后可进行三维估算和落点投影');
 }
@@ -110,21 +119,30 @@ $('file').onchange = () => {
   if (!file) return;
   $('file').value = '';
   video.pause();
-  function upload(engine) {
+  function upload(engine, quality) {
     run(async () => {
       busy('导入本地视频…');
       await waitJob(
-        await api('upload', file, { 'X-Name': encodeURIComponent(file.name), 'X-Engine': engine }),
+        await api('upload', file, {
+          'X-Name': encodeURIComponent(file.name),
+          'X-Engine': engine,
+          'X-Quality': quality,
+        }),
       );
     });
   }
-  if (!canEnhance) return upload('opencv');
-  $('formTitle').textContent = '选择本地追踪方式';
+  $('formTitle').textContent = '选择导入方式';
   $('fields').innerHTML =
-    '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select><p>精细模式优先使用本机加速设备，耗时取决于设备性能。可先快速分析，再单独生成增强副本。</p>';
+    (canEnhance
+      ? '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select>'
+      : '') +
+    '<select id="quality"><option value="original">原画质 · 保留原分辨率和帧率</option><option value="compact">压缩画质 · 缩到 1280×720</option></select><p>原画质文件大，处理和导出都更慢；压缩画质文件小、处理快。导入后不能更改。' +
+    (canEnhance ? '精细模式优先使用本机加速设备，耗时取决于设备性能。可先快速分析，再单独生成增强副本。' : '') +
+    '</p>';
   $('form').returnValue = '';
   $('form').onclose = () => {
-    if ($('form').returnValue === 'apply') upload($('engine').value);
+    if ($('form').returnValue === 'apply')
+      upload(canEnhance ? $('engine').value : 'opencv', $('quality').value);
   };
   $('form').showModal();
 };
@@ -227,32 +245,33 @@ function hits() {
   if (pose && swingList.length)
     return swingList
       .map((e) => e[0])
-      .filter((f) => f >= current().start * 30 && f <= current().end * 30);
+      .filter((f) => f >= current().start * fps() && f <= current().end * fps());
   const out = [],
-    p = data.points;
-  for (let i = 2; i < p.length - 2; i++) {
+    p = data.points,
+    around = nframes(2);
+  for (let i = around; i < p.length - around; i++) {
     const [f, x, y, id] = p[i],
       [g, u, v, n] = p[i + 1];
     if (
       id === n ||
-      f / 30 < current().start ||
-      g / 30 > current().end ||
-      g - f > 7 ||
-      p[i - 2][3] !== id ||
-      p[i + 2][3] !== n
+      f / fps() < current().start ||
+      g / fps() > current().end ||
+      g - f > nframes(7) ||
+      p[i - around][3] !== id ||
+      p[i + around][3] !== n
     )
       continue;
-    const dx = x - p[i - 2][1],
-      dy = y - p[i - 2][2],
-      du = p[i + 2][1] - u,
-      dv = p[i + 2][2] - v;
+    const dx = x - p[i - around][1],
+      dy = y - p[i - around][2],
+      du = p[i + around][1] - u,
+      dv = p[i + around][2] - v;
     const cos = (dx * du + dy * dv) / Math.max(1, Math.hypot(dx, dy) * Math.hypot(du, dv));
     const contact = Math.round((g + f) / 2),
-      sound = data.audio.some((t) => Math.abs(t * 30 - contact) < 6);
+      sound = data.audio.some((t) => Math.abs(t * fps() - contact) < nframes(6));
     if (
       (cos < 0.23 || (sound && cos < 0.8)) &&
-      Math.hypot(x - u, y - v) < 110 * (g - f) &&
-      contact - (out.at(-1) ?? -100) > 7
+      Math.hypot(x - u, y - v) < pace(110) * (g - f) &&
+      contact - (out.at(-1) ?? -100) > nframes(7)
     )
       out.push(contact);
   }
@@ -263,8 +282,8 @@ function jumpHit(step) {
     next = step < 0 ? hits().findLast((f) => f < at) : hits().find((f) => f > at);
   if (next === undefined) return notify('本回合该方向没有更多候选击球点');
   video.pause();
-  video.currentTime = next / 30;
-  notify(`疑似击球 · ${clock(next / 30)}，可用方向键逐帧复核`);
+  video.currentTime = next / fps();
+  notify(`疑似击球 · ${clock(next / fps())}，可用方向键逐帧复核`);
 }
 $('hitPrev').onclick = () => jumpHit(-1);
 $('hitNext').onclick = () => jumpHit(1);
@@ -296,9 +315,9 @@ function refresh() {
     const tr = document.createElement('tr'),
       w = winner(r),
       s = score(i + 1);
-    while (j < data.points.length && data.points[j][0] / 30 < r.start) j++;
+    while (j < data.points.length && data.points[j][0] / fps() < r.start) j++;
     const k = j;
-    while (j < data.points.length && data.points[j][0] / 30 < r.end) j++;
+    while (j < data.points.length && data.points[j][0] / fps() < r.end) j++;
     for (const txt of [
       String(i + 1).padStart(2, '0'),
       `${clock(r.start)} – ${clock(r.end)}`,
@@ -417,7 +436,7 @@ function seek(t) {
 function toEnd() {
   video.pause();
   video.currentTime = current().land
-    ? current().land[0] / 30
+    ? current().land[0] / fps()
     : Math.max(current().start, current().end - 1);
 }
 $('end').onclick = toEnd;
@@ -475,7 +494,7 @@ function render() {
     } else if (t < current().start && active('only')) return goto(idx);
   }
   const r = current(),
-    s = t >= (r.land ? r.land[0] / 30 : r.end - 0.04) ? score(idx + 1) : score(idx, true);
+    s = t >= (r.land ? r.land[0] / fps() : r.end - 0.04) ? score(idx + 1) : score(idx, true);
   const two = (n) => String(n).padStart(2, '0');
   $('a').textContent = two(s.swapped ? s.b : s.a);
   $('b').textContent = two(s.swapped ? s.a : s.b);
@@ -525,13 +544,14 @@ function draw(f, r) {
   drawPlayers2D(c, f);
   if (active('tail')) {
     let prev = null;
-    for (let i = Math.max(Math.ceil(r.start * 30), f - 27); i <= f; i++) {
+    const tail = nframes(27);
+    for (let i = Math.max(Math.ceil(r.start * fps()), f - tail); i <= f; i++) {
       const a = (compare ? baselineMap : pointMap).get(i);
       if (!a) continue;
       const [, x, y, n] = a;
-      const alpha = 1 - (f - i) / 28;
+      const alpha = 1 - (f - i) / (tail + 1);
       c.globalAlpha = alpha;
-      if (prev && i - prev[0] <= 3 && n === prev[3]) {
+      if (prev && i - prev[0] <= nframes(3) && n === prev[3]) {
         c.beginPath();
         c.moveTo(prev[1], prev[2]);
         c.lineTo(x, y);
@@ -555,11 +575,11 @@ function draw(f, r) {
     c.globalAlpha = 1;
   }
   drawCards(c, f, r);
-  if (r.land && f >= r.land[0] && f <= r.end * 30 + 1) {
+  if (r.land && f >= r.land[0] && f <= r.end * fps() + 1) {
     const [at, x, y] = r.land;
     c.setLineDash(r.verified ? [] : [6, 5]);
     pt(x, y, 18, 'white');
-    pt(x, y, 20 + ((f - at) % 23), '#ddff65');
+    pt(x, y, 20 + ((f - at) % nframes(23)), '#ddff65');
     c.setLineDash([]);
     c.fillStyle = '#0c1425de';
     c.fillRect(x - 44, y - 56, 88, 25);
@@ -707,7 +727,7 @@ $('split').onclick = () => {
     const second = { ...r, start: at };
     r.end = at;
     r.winner = '';
-    if (r.land && r.land[0] / 30 < at) {
+    if (r.land && r.land[0] / fps() < at) {
       second.land = null;
       second.verified = false;
     } else {
@@ -751,7 +771,7 @@ function form(settings) {
       } else {
         r.start = a;
         r.end = b;
-        if (r.land && (r.land[0] / 30 < a || r.land[0] / 30 > b)) {
+        if (r.land && (r.land[0] / fps() < a || r.land[0] / fps() > b)) {
           r.land = null;
           r.verified = false;
         }
@@ -773,7 +793,7 @@ document.onkeydown = (e) => {
   if (mode) return;
   if (['arrowleft', 'arrowright'].includes(key)) {
     video.pause();
-    seek((frame() + (key === 'arrowleft' ? -1 : 1)) / 30);
+    seek((frame() + (key === 'arrowleft' ? -1 : 1)) / fps());
   } else {
     const target = {
       ' ': 'play',

@@ -4,10 +4,10 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-FPS = 30
+from vision import BASE_FPS, nframes
 
 
-def metric(rows, events, player, doubles=False):
+def metric(rows, events, player, doubles, fps):
     bins = [[] for _ in range(9)]
     hitbins = [[] for _ in range(9)]
     times = []
@@ -36,7 +36,7 @@ def metric(rows, events, player, doubles=False):
         if doubles or i + 1 == len(events) or events[i + 1][1] % 2 == player % 2:
             continue
         f, g = e[0], events[i + 1][0]
-        if g - f > 90 or not all(k in times for k in range(f, g + 1)):
+        if g - f > nframes(90, fps) or not all(k in times for k in range(f, g + 1)):
             continue
 
         def centered(k):
@@ -45,22 +45,24 @@ def metric(rows, events, player, doubles=False):
         if centered(f):
             continue
         back = next((k for k in range(f + 1, g + 1) if centered(k)), None)
-        recovery.append((back - f) / FPS if back else None)
+        recovery.append((back - f) / fps if back else None)
     if rows:
         path = np.array([r[:3] for r in rows], float)
+        # Smoothing and the speed window keep their duration, not their frame count.
+        window = nframes(6, fps)
         for piece in np.split(path, np.where(np.diff(path[:, 0]) != 1)[0] + 1):
-            if len(piece) < 7:
+            if len(piece) < nframes(7, fps):
                 continue
-            xy = gaussian_filter1d(piece[:, 1:], 2, axis=0, mode="nearest")
-            for j in range(0, len(xy) - 6, 6):
-                dist = float(np.linalg.norm(xy[j + 6] - xy[j]))
-                speed = dist * 5
+            xy = gaussian_filter1d(piece[:, 1:], 2 * fps / BASE_FPS, axis=0, mode="nearest")
+            for j in range(0, len(xy) - window, window):
+                dist = float(np.linalg.norm(xy[j + window] - xy[j]))
+                speed = dist * fps / window
                 if speed > 9:
                     continue
                 if dist < 0.065:
                     dist = speed = 0
                 length += dist
-                elapsed += 0.2
+                elapsed += window / fps
                 speeds.append(speed)
     return dict(
         distance=round(length, 3),
@@ -102,20 +104,22 @@ def analyse(info, pose):
         projection = vision.geometry(info["corners"], info["height"])
         stable = {f: (x, y, k) for f, x, y, k in camera.stable(info)["points"]}
 
+    fps = info["fps"]
+
     def shot(e, nxt, end):
-        row = describe(e, nxt, xyz, observed, cuts)
-        row["launch"] = launch_speed(e, nxt, end, stable, cuts, projection)
+        row = describe(e, nxt, xyz, observed, cuts, fps)
+        row["launch"] = launch_speed(e, nxt, end, stable, cuts, projection, fps)
         return row
 
     data = []
     for i, r in enumerate(info["rallies"]):
-        start = round(r["start"] * FPS)
-        end = round(r["end"] * FPS)
+        start = round(r["start"] * fps)
+        end = round(r["end"] * fps)
         if r["land"]:
             end = min(end, r["land"][0] + 1)
-        group = [e for e in events if start <= e[0] < end - 3]
+        group = [e for e in events if start <= e[0] < end - nframes(3, fps)]
         movers = [
-            metric([p for p in rows if start <= p[0] < end], group, k, info["doubles"])
+            metric([p for p in rows if start <= p[0] < end], group, k, info["doubles"], fps)
             for k, rows in enumerate(tracks)
         ]
         data.append(

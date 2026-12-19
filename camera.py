@@ -98,6 +98,10 @@ def follow(path, info, reference=0, step=10):
     def features(frame):
         g = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
         h, w = g.shape
+        if w != 1280:
+            # Features and masks are defined on the 1280-wide analysis view.
+            g = cv.resize(g, (1280, round(h * 1280 / w)), interpolation=cv.INTER_AREA)
+            h, w = g.shape
         mask = np.zeros_like(g)
         mask[: int(h * 0.52)] = 255
         mask[:, : int(w * 0.29)] = 255
@@ -150,7 +154,7 @@ def matrices(info):
     if not samples:
         return None
     a = np.array(samples)
-    frames = np.arange(round(info["duration"] * 30))
+    frames = np.arange(round(info["duration"] * info["fps"]))
     return np.stack([np.interp(frames, a[:, 0], col) for col in a[:, 1:].T], axis=1).reshape(
         -1, 2, 3
     )

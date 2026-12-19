@@ -4,7 +4,7 @@ import math
 import time
 from inference import progress
 import vision as v
-from vision import cv, np
+from vision import BASE_FPS, cv, np, nframes, pace
 
 MODEL = v.MODELS / "yolov8n-pose/model.onnx"
 SHA = "04f6d2416266f2aba6c5ba8b26de33ed9eba3279f972ac02e33f9f1366547586"
@@ -103,7 +103,7 @@ def zoom_detect(net, frame, region):
     return result
 
 
-def infer(path, report, region=None, zoom_only=False):
+def infer(path, report, region=None, zoom_only=False, *, fps):
     net = v.load_net(MODEL, SHA)
     cap = v.capture(path)
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
@@ -118,7 +118,7 @@ def infer(path, report, region=None, zoom_only=False):
                 break
             people = [] if zoom_only else detect(net, frame)
             out.append(people + zoom_detect(net, frame, region))
-            if len(out) % 24 == 0:
+            if len(out) % nframes(24, fps) == 0:
                 report(
                     3 + int(83 * len(out) / max(n, 1)),
                     "姿态 · " + progress(net, start, len(out), n),
@@ -169,6 +169,7 @@ def candidates(info, people, H, z):
 def associate(info, frames, H, z):
     from scipy.optimize import linear_sum_assignment
 
+    fps = info["fps"]
     count = 4 if info.get("doubles") else 2
     tracks = [{} for _ in range(count)]
     cuts = set(info["cuts"])
@@ -192,12 +193,13 @@ def associate(info, frames, H, z):
                 if xy[1] * sign < -0.12:
                     continue
                 cost = 1.22 - rank
-                if prior and f - prior[0] < 18:
+                if prior and f - prior[0] < nframes(18, fps):
                     dt = f - prior[0]
-                    move = np.linalg.norm(torso - prior[1] - prior[3] * min(dt, 3)) / unit
-                    if move > 0.58 + 0.18 * dt:
+                    ahead = min(dt, nframes(3, fps))
+                    move = np.linalg.norm(torso - prior[1] - prior[3] * ahead) / unit
+                    if move > 0.58 + pace(0.18, fps) * dt:
                         continue
-                    cost += 0.45 * move + 0.09 * np.linalg.norm(xy - prior[2]) - 0.15
+                    cost += 0.45 * move + pace(0.09, fps) * np.linalg.norm(xy - prior[2]) - 0.15
                 if count == 4 and slot in colours and colour is not None:
                     diff = colour - colours[slot]
                     cost += min(1.6, np.linalg.norm(diff) / 235 + np.std(diff) / 35)
@@ -231,12 +233,12 @@ def associate(info, frames, H, z):
     return tracks
 
 
-def smooth(track, cuts):
+def smooth(track, cuts, fps):
     from scipy.ndimage import gaussian_filter1d, median_filter
 
     keys = sorted(track)
     for a, b in zip(keys, keys[1:]):
-        if b - a > 8 or any(i in cuts for i in range(a, b + 1)):
+        if b - a > nframes(8, fps) or any(i in cuts for i in range(a, b + 1)):
             continue
         x, p, _ = track[a]
         y, q, _ = track[b]
@@ -249,17 +251,23 @@ def smooth(track, cuts):
             track[i] = [x * (1 - t) + y * t, j, True]
     keys = sorted(track)
     for group in np.split(keys, np.flatnonzero(np.diff(keys) > 1) + 1):
-        if len(group) < 3:
+        if len(group) < nframes(3, fps):
             for i in group:
                 del track[i]
             continue
         xy = np.array([track[i][0] for i in group])
         p = np.array([track[i][1] for i in group])
         # Foot projection is unstable during jumps; smooth independently of fast wrists.
-        xy = gaussian_filter1d(median_filter(xy, size=(5, 1)), 2.1, axis=0, mode="nearest")
+        # The filters keep their duration in seconds, so widen them with the frame rate.
+        xy = gaussian_filter1d(
+            median_filter(xy, size=(2 * nframes(2, fps) + 1, 1)),
+            2.1 * fps / BASE_FPS,
+            axis=0,
+            mode="nearest",
+        )
         for k in range(17):
             weight = np.clip((p[:, k, 2] - 0.15) * 3, 0, 1)
-            sigma = 0.65 if k in (7, 8, 9, 10) else 1.1
+            sigma = (0.65 if k in (7, 8, 9, 10) else 1.1) * fps / BASE_FPS
             denom = gaussian_filter1d(weight, sigma)
             filt = gaussian_filter1d(p[:, k, :2] * weight[:, None], sigma, axis=0)
             ok = denom > 0.05
@@ -301,24 +309,28 @@ def lift(H, z, camera, xy, j, side):
 
 def contacts(info, tracks):
     """Require a change of shuttle velocity and a reachable player wrist."""
+    fps = info["fps"]
     pts = info["points"]
     events = []
     cuts = set(info["cuts"])
     lands = [r["land"][0] for r in info["rallies"] if r["land"]]
-    for i in range(2, len(pts) - 2):
+    around = nframes(2, fps)
+    for i in range(around, len(pts) - around):
         f, x, y, k = pts[i]
         g, u, w, n = pts[i + 1]
-        if k == n or g - f > 6 or pts[i - 2][3] != k or pts[i + 2][3] != n:
+        if k == n or g - f > nframes(6, fps) or pts[i - around][3] != k or pts[i + around][3] != n:
             continue
-        if any(t in cuts for t in range(f, g + 1)) or any(abs(t - f) < 5 for t in lands):
+        if any(t in cuts for t in range(f, g + 1)) or any(
+            abs(t - f) < nframes(5, fps) for t in lands
+        ):
             continue
-        before = np.array([x, y]) - pts[i - 2][1:3]
-        after = np.array(pts[i + 2][1:3]) - [u, w]
+        before = np.array([x, y]) - pts[i - around][1:3]
+        after = np.array(pts[i + around][1:3]) - [u, w]
         cos = before @ after / max(1, np.linalg.norm(before) * np.linalg.norm(after))
-        sound = any(abs(t * 30 - f) < 6 for t in info["audio"])
+        sound = any(abs(t * fps - f) < nframes(6, fps) for t in info["audio"])
         if cos > 0.35 and not (sound and cos < 0.8):
             continue
-        if math.hypot(x - u, y - w) > (190 if sound else 145) * (g - f):
+        if math.hypot(x - u, y - w) > pace(190 if sound else 145, fps) * (g - f):
             continue
         # The vertex can lie on either side of the frame boundary.
         best = None
@@ -344,7 +356,7 @@ def contacts(info, tracks):
                         best = (cost, frame, side, hand)
         if best is not None:
             cost, frame, side, hand = best
-            if events and frame - events[-1][0] < 8:
+            if events and frame - events[-1][0] < nframes(8, fps):
                 continue
             events.append([frame, side, hand])
     return events
@@ -381,6 +393,7 @@ def contact_targets(events, tracks, info, H, z, camera):
 def flight_rig(info, targets, camera):
     # Adjust depth along the existing observation ray near inferred contacts.
     # Taper corrections inside each flight; no new positions over unobserved gaps.
+    fps = info["fps"]
     original = {i: np.array(q) for i, *q in info["xyz"]}
     groups = {}
     result = {}
@@ -393,7 +406,7 @@ def flight_rig(info, targets, camera):
         anchors = []
         for boundary in [first, last]:
             contact = min(events, key=lambda i: abs(i - boundary), default=None)
-            if contact is not None and abs(contact - boundary) <= 2:
+            if contact is not None and abs(contact - boundary) <= nframes(2, fps):
                 ray = original[boundary] - camera
                 ratio = np.dot(events[contact] - camera, ray) / max(1e-6, ray @ ray)
                 anchors.append((boundary, ratio))
@@ -405,7 +418,7 @@ def flight_rig(info, targets, camera):
                 ratio = anchors[0][1] * (1 - t) + anchors[1][1] * t
             else:
                 edge, scale = anchors[0]
-                ratio = 1 + (scale - 1) * max(0, 1 - abs(f - edge) / 12)
+                ratio = 1 + (scale - 1) * max(0, 1 - abs(f - edge) / nframes(12, fps))
             q = camera + (original[f] - camera) * ratio
             if q[2] > 0.02:
                 result[f] = q
@@ -438,7 +451,7 @@ def build(info, raw, report):
     info = cam.stable(info)
     cuts = set(info["cuts"])
     for track in tracks:
-        smooth(track, cuts)
+        smooth(track, cuts, info["fps"])
     if not any(tracks):
         raise ValueError("场内未检测到运动员，请检查标定与机位")
     events = contacts(info, tracks)

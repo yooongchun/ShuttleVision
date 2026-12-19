@@ -161,11 +161,12 @@ function scene(frame, r) {
   drawPlayers3D(c, frame, p, k, line, r);
   let prev = null,
     seen = false;
-  for (let i = Math.max(0, frame - 32); i <= frame; i++) {
+  const tail = nframes(32);
+  for (let i = Math.max(0, frame - tail); i <= frame; i++) {
     const xyz = (pose && active('figures') && rig.get(i)) || spaceMap.get(i);
-    if (!xyz || i < r.start * 30) continue;
-    if (prev && i - prev.i <= 3 && prev.id === pointMap.get(i)?.[3]) {
-      c.globalAlpha = Math.max(0.16, 1 - (frame - i) / 33);
+    if (!xyz || i < r.start * fps()) continue;
+    if (prev && i - prev.i <= nframes(3) && prev.id === pointMap.get(i)?.[3]) {
+      c.globalAlpha = Math.max(0.16, 1 - (frame - i) / (tail + 1));
       line([prev.xyz, xyz], '#ddff76', 1.4);
     }
     prev = { xyz, id: pointMap.get(i)?.[3], i };

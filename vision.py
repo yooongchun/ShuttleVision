@@ -6,6 +6,7 @@ import subprocess
 import json
 import math
 import hashlib
+from fractions import Fraction
 
 from runtime_paths import DATA, LOCAL, ROOT, WORK, MODELS as MODELS, find_ffmpeg
 
@@ -18,8 +19,33 @@ from scipy.signal import find_peaks
 FF = find_ffmpeg()
 DATA.mkdir(parents=True, exist_ok=True)
 CALIBRATIONS = LOCAL.get("calibrations", {})
-FPS = 30
+# Every per-frame threshold below was tuned at this rate. Replays keep the frame rate of
+# the upload, so frame counts and per-frame pixel rates are converted through these two.
+BASE_FPS = 30
 cv.setNumThreads(2)
+
+
+def nframes(n, fps):
+    """n frames at the tuning rate, counted in frames of a video at fps (at least one)."""
+    return max(1, round(n * fps / BASE_FPS))
+
+
+def pace(amount, fps):
+    """A per-frame amount tuned at BASE_FPS, expressed per frame at fps."""
+    return amount * BASE_FPS / fps
+
+
+def usable(fps):
+    return math.isfinite(fps) and 1 <= fps <= 240
+
+
+# Import quality, chosen once per upload and stored in the record. "original" keeps the
+# source resolution; "compact" fits the replay into 1280x720. Both keep the source frame
+# rate and re-encode to H.264 so the replay plays in the browser. CRF per encode stage.
+QUALITY = {
+    "original": dict(replay=14, overlay=12, export=14),
+    "compact": dict(replay=16, overlay=15, export=18),
+}
 
 
 def load_net(path, digest):
@@ -64,7 +90,27 @@ def ff(args):
     ).stdout
 
 
-def normalize(src, dest):
+def source_fps(path):
+    """Frame rate of an upload; unusable metadata falls back to the tuning rate."""
+    cap = capture(path)
+    try:
+        fps = cap.get(cv.CAP_PROP_FPS)
+    finally:
+        cap.release()
+    return fps if usable(fps) else BASE_FPS
+
+
+def normalize(src, dest, fps=None, quality="compact"):
+    # Keep the source rate. The filter only regularises variable frame rates to a constant
+    # one, so every source frame survives unless its timestamps were irregular.
+    if quality not in QUALITY:
+        raise ValueError("未知画质选项")
+    fps = source_fps(src) if fps is None else fps
+    fit = (
+        "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
+        if quality == "compact"
+        else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    )
     ff(
         [
             "-protocol_whitelist",
@@ -78,17 +124,17 @@ def normalize(src, dest):
             "-map",
             "0:a:0?",
             "-vf",
-            "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=30",
+            f"{fit},setsar=1,fps={Fraction(fps).limit_denominator(1001)}",
             "-c:v",
             "libx264",
             "-preset",
             "veryfast",
             "-crf",
-            "16",
+            QUALITY[quality]["replay"],
             "-threads",
             "4",
             "-g",
-            "30",
+            nframes(30, fps),
             "-pix_fmt",
             "yuv420p",
             "-c:a",
@@ -183,22 +229,22 @@ def candidates(prev, img, nxt):
     return sorted(pts, reverse=True)[:22], False
 
 
-def link(frames):
+def link(frames, fps):
     """Build short tracks with a constant velocity predictor; never bridge long gaps."""
     active = []
     keep = []
     for i, pts in enumerate(frames + [None]):
         still = []
         for tr in active:
-            if pts is not None and i - tr[-1][0] <= 3:
+            if pts is not None and i - tr[-1][0] <= nframes(3, fps):
                 still.append(tr)
                 continue
-            if len(tr) < 4:
+            if len(tr) < nframes(4, fps):
                 continue
             a = np.array(tr)
             length = np.linalg.norm(np.ptp(a[:, 1:3], axis=0))
             speed = np.linalg.norm(np.diff(a[:, 1:3], axis=0), axis=1) / np.diff(a[:, 0])
-            if length > 40 and np.median(speed) > 3.6 and a[:, 3].mean() > 0.24:
+            if length > 40 and np.median(speed) > pace(3.6, fps) and a[:, 3].mean() > 0.24:
                 keep.append(tr)
         active = still
         if not pts:
@@ -216,12 +262,12 @@ def link(frames):
                 tol = (7 + 0.27 * math.hypot(vx, vy)) * dt
             else:
                 vx = vy = 0
-                tol = 145 * dt
+                tol = pace(145, fps) * dt
             for j, (p, a, b) in enumerate(pts):
                 d = math.hypot(a - x - vx * dt, b - y - vy * dt)
-                if d > tol or math.hypot(a - x, b - y) < 1.7:
+                if d > tol or math.hypot(a - x, b - y) < pace(1.7, fps):
                     continue
-                cost = d / tol + 0.16 * dt - 0.23 * p + (0.96 if len(tr) == 1 else 0)
+                cost = d / tol + pace(0.16, fps) * dt - 0.23 * p + (0.96 if len(tr) == 1 else 0)
                 pairs.append((cost, k, j))
         for _, k, j in sorted(pairs):
             if k in used or j in taken:
@@ -236,22 +282,39 @@ def link(frames):
     # At most one observation per frame, favour long, coherent flights over local clutter.
     if os.getenv("VISION_QA"):
         save(ROOT / "checks" / "tracks.json", keep)
-    return flights(keep)
+    return flights(keep, fps)
 
 
-def flights(keep):
+def flights(keep, fps):
     # Reject tracks of shoes and jerseys: an airborne target should have smooth
     # velocity, significant displacement and very little local foreground clutter.
+    # Speeds, accelerations and frame counts are expressed per BASE_FPS frame so that
+    # the same flight is judged identically whatever the replay rate. Accelerations
+    # are taken one BASE_FPS frame apart: over adjacent frames at a higher rate they
+    # would mostly measure position noise.
+    s = fps / BASE_FPS
+    step = nframes(1, fps)
     chosen = []
     for tr in keep:
         a = np.array(tr)
         f, x, y, q = a.T
         vel = np.diff(a[:, 1:3], axis=0) / np.diff(f)[:, None]
-        jerk = np.median(np.linalg.norm(np.diff(vel, axis=0), axis=1))
+        # For each point, the first one at least `step` frames later, and its velocity.
+        ahead = np.searchsorted(f, f + step)
+        known = ahead < len(f)
+        later = np.zeros(len(f), bool)
+        later[known] = ahead[ahead[known]] < len(f)
+        wide = np.zeros((len(f), 2))
+        wide[known] = (a[ahead[known], 1:3] - a[known, 1:3]) / (f[ahead[known]] - f[known])[:, None]
+        if later.any():
+            change = np.linalg.norm(wide[ahead[later]] - wide[later], axis=1)
+            jerk = np.median(change) * s * s / step
+        else:
+            jerk = 0.0
         span = np.hypot(np.ptp(x), np.ptp(y))
-        speed = np.median(np.linalg.norm(vel, axis=1))
+        speed = np.median(np.linalg.norm(vel, axis=1)) * s
         if (
-            len(a) < 5
+            len(a) < nframes(5, fps)
             or span < 85
             or speed < 5
             or jerk > max(2.65, speed * 0.21)
@@ -262,9 +325,9 @@ def flights(keep):
             continue
         if min(y) > 205 and (np.ptp(y) < 55 or q.mean() < 0.85):
             continue
-        if np.max(np.linalg.norm(vel, axis=1)) > 215:
+        if np.max(np.linalg.norm(vel, axis=1)) * s > 215:
             continue
-        rank = q.mean() * min(16, len(a)) * min(1, span / 165) / (1 + jerk * 0.25)
+        rank = q.mean() * min(16, len(a) * s) * min(1, span / 165) / (1 + jerk * 0.25)
         if rank > 1.3:
             chosen.append((rank, tr))
     best = {}
@@ -279,8 +342,13 @@ def detect(path, report):
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
     h = int(cap.get(cv.CAP_PROP_FRAME_HEIGHT))
     w = int(cap.get(cv.CAP_PROP_FRAME_WIDTH))
+    fps = cap.get(cv.CAP_PROP_FPS)
     if not cap.isOpened() or not w:
         raise ValueError("无法解码此视频")
+    if not usable(fps):
+        fps = BASE_FPS
+    # Analysis always works on a 1280-wide view, whatever the replay resolution is.
+    view = (1280, round(h * 1280 / w)) if w != 1280 else None
     prev = img = None
     frames = [[]]
     cuts = []
@@ -290,6 +358,8 @@ def detect(path, report):
         if not ok:
             break
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+        if view:
+            gray = cv.resize(gray, view, interpolation=cv.INTER_AREA)
         thumb = cv.resize(gray, (96, 54), interpolation=cv.INTER_AREA)
         if last is not None and cv.mean(cv.absdiff(thumb, last))[0] > 13:
             cuts.append(len(frames))
@@ -300,10 +370,10 @@ def detect(path, report):
             if cut:
                 cuts.append(len(frames) - 1)
         prev, img = img, gray
-        if len(frames) % 30 == 0:
+        if len(frames) % nframes(30, fps) == 0:
             report(
                 23 + int(65 * len(frames) / max(1, n)),
-                "追踪球影 · %.0f / %.0f 秒" % (len(frames) / 30, n / 30),
+                "追踪球影 · %.0f / %.0f 秒" % (len(frames) / fps, n / fps),
             )
     cap.release()
     if len(frames) < 6:
@@ -311,9 +381,10 @@ def detect(path, report):
     return dict(
         width=1280,
         height=h * 1280 / w,
-        duration=round((len(frames) + 1) / 30, 4),
-        fps=FPS,
-        points=link(frames),
+        size=[w, h],
+        duration=round((len(frames) + 1) / fps, 4),
+        fps=fps,
+        points=link(frames, fps),
         cuts=sorted(set(cuts)),
         audio=transients(path),
     )
@@ -365,7 +436,7 @@ def reconstruct(info, corners):
         if len(track) < 5:
             continue
         a = np.array(track)
-        t = (a[:, 0] - a[0, 0]) / FPS
+        t = (a[:, 0] - a[0, 0]) / info["fps"]
         if max(np.diff(t)) > 0.14:
             continue
 
@@ -409,16 +480,17 @@ def reconstruct(info, corners):
 
 
 def segment(info):
+    fps = info["fps"]
     pts = info["points"]
     cuts = set(info["cuts"])
-    transitions = {c for c in cuts if all(c + j in cuts for j in range(7))}
-    audio = np.array(info["audio"]) * FPS
+    transitions = {c for c in cuts if all(c + j in cuts for j in range(nframes(7, fps)))}
+    audio = np.array(info["audio"]) * fps
     groups = []
     prev = -999
     for p in pts:
         f = p[0]
         gap = f - prev
-        if gap > 48:
+        if gap > nframes(48, fps):
             bridge = np.count_nonzero((audio > prev) & (audio < f)) >= 1
         else:
             bridge = True
@@ -429,14 +501,14 @@ def segment(info):
         )
         if (
             not groups
-            or gap > (85 if high_return else 66)
+            or gap > nframes(85 if high_return else 66, fps)
             or not bridge
-            or (gap > 3 and any(prev < c <= f for c in transitions))
+            or (gap > nframes(3, fps) and any(prev < c <= f for c in transitions))
             or (
-                gap > 3
+                gap > nframes(3, fps)
                 and any(prev < c <= f for c in cuts)
                 and groups
-                and math.dist(p[1:3], groups[-1][-1][1:3]) > 65 * gap
+                and math.dist(p[1:3], groups[-1][-1][1:3]) > pace(65, fps) * gap
             )
         ):
             groups.append([])
@@ -444,31 +516,35 @@ def segment(info):
         prev = f
     rallies = []
     for g in groups:
-        if len(g) < 9:
+        if len(g) < nframes(9, fps):
             continue
         a, b = g[0][0], g[-1][0]
-        start = max(0, a / 30 - 1.05)
-        end = min(info["duration"], b / 30 + 1.1)
+        start = max(0, a / fps - 1.05)
+        end = min(info["duration"], b / fps + 1.1)
         if rallies and rallies[-1]["end"] > start:
             rallies[-1]["end"] = start = round((rallies[-1]["end"] + start) / 2, 3)
         last = g[-1]
         land = None
         # Require an uninterrupted approach. A missing frame immediately before
         # the end often means the tracker switched to the player's racket.
+        back = nframes(4, fps)
         if (
-            len(g) > 4
-            and last[3] == g[-4][3]
-            and last[0] - g[-3][0] == 2
+            len(g) > back
+            and last[3] == g[-back][3]
+            and last[0] - g[-(back - 1)][0] == back - 1
             and last[2] > info["height"] * 0.51
-            and last[2] - g[-4][2] > 12
+            and last[2] - g[-back][2] > 12
         ):
             land = last[:3]
         if info.get("engine") == "tracknet":
             # A trailing roll is not the contact frame. Never auto-score just
             # because the network lost the target at a player's racket.
-            land = next((p for p in reversed(info["bounces"]) if max(a, b - 48) <= p[0] <= b), None)
+            land = next(
+                (p for p in reversed(info["bounces"]) if max(a, b - nframes(48, fps)) <= p[0] <= b),
+                None,
+            )
             if land:
-                end = min(end, land[0] / FPS + 1.1)
+                end = min(end, land[0] / fps + 1.1)
         rallies.append(
             dict(start=round(start, 3), end=round(end, 3), land=land, winner="", verified=False)
         )
@@ -515,8 +591,9 @@ def review(info):
                 r["basis"] = f"{kind}落点在网前或离场地过远，分不清得分方"
             continue
         # No floor contact was confirmed: use where the shuttle was last seen.
-        end = bisect_left(frames, round(r["end"] * FPS))
-        if not end or frames[end - 1] < round(r["start"] * FPS):
+        fps = info["fps"]
+        end = bisect_left(frames, round(r["end"] * fps))
+        if not end or frames[end - 1] < round(r["start"] * fps):
             continue
         f, x, y, _ = info["points"][end - 1]
         q = xyz.get(f)
@@ -552,11 +629,12 @@ def review(info):
     return info
 
 
-def finish(info, name, sha, report):
+def finish(info, name, sha, report, quality="compact"):
     report(90, "提取回合与候选落点")
     info.update(
         name=name,
         sha=sha,
+        quality=quality,
         rallies=segment(info),
         corners=None,
         xyz=[],

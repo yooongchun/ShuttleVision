@@ -3,7 +3,7 @@
 import time
 from inference import progress
 import vision as v
-from vision import cv, np
+from vision import cv, np, nframes, pace
 
 MODEL = v.MODELS / "tracknet3_cpu.onnx"
 DIGEST = "402e5bff413ec48538eef1d8bb9ef80458756bc6a81ec006ce6f5f8bd716e3eb"
@@ -92,9 +92,10 @@ def infer(path, height, report):
     return {"raw": out, "seconds": round(time.monotonic() - started, 2), "backend": net.backend}
 
 
-def new_tracks(raw, cuts):
+def new_tracks(raw, cuts, fps):
     """Split at cuts, abrupt direction changes and gaps before fitting 3-D."""
     blocked = set(cuts)
+    step = nframes(1, fps)
     runs = []
     run = []
     for f, options in enumerate(raw):
@@ -111,19 +112,29 @@ def new_tracks(raw, cuts):
             prev = run[-1]
             dt = f - prev[0]
             vel = (p - prev[1]) / dt
-            if dt > 3 or np.linalg.norm(vel) > 195:
+            if dt > nframes(3, fps) or np.linalg.norm(vel) > pace(195, fps):
                 run = []
             elif len(run) > 1:
-                prior = (prev[1] - run[-2][1]) / (prev[0] - run[-2][0])
-                speed = np.linalg.norm(prior)
-                if np.linalg.norm(vel - prior) > max(12, 0.72 * speed):
-                    run = []
+                # The incoming velocity is compared with the one a tuning-rate step
+                # earlier. Over adjacent frames at a higher rate the change is mostly
+                # position noise, which would split real flights.
+                i = len(run) - 1
+                while i >= 0 and run[i][0] > f - step:
+                    i -= 1
+                j = i - 1
+                while j >= 0 and run[j][0] > run[i][0] - step:
+                    j -= 1
+                if j >= 0:
+                    prior = (run[i][1] - run[j][1]) / (run[i][0] - run[j][0])
+                    speed = np.linalg.norm(prior)
+                    if np.linalg.norm(vel - prior) > pace(max(12, 0.72 * speed), fps):
+                        run = []
         if not run:
             runs.append(run)
         run.append((f, p, score))
     good = {}
     for k, run in enumerate(runs):
-        if len(run) < 3 or np.mean([r[2] for r in run]) < 0.38:
+        if len(run) < nframes(3, fps) or np.mean([r[2] for r in run]) < 0.38:
             continue
         span = np.ptp(np.array([r[1] for r in run]), axis=0)
         if np.linalg.norm(span) < 18:
@@ -176,19 +187,21 @@ def refine(path, model, classic):
 def bounce_candidates(info):
     # A small upward bounce followed by little motion is stronger evidence
     # than simply using the last visible point (which may be a return).
+    fps = info["fps"]
+    back = nframes(2, fps)
     points = {p[0]: p for p in info["points"]}
     result = []
     for f, (_, x, y, k) in points.items():
-        if y < info["height"] * 0.5 or not all(f + i in points for i in (-2, -1, 1, 2)):
+        if y < info["height"] * 0.5 or not all(f + i in points for i in (-back, -1, 1, back)):
             continue
-        if y - points[f - 2][2] < 10 or y - points[f - 1][2] < 3:
+        if y - points[f - back][2] < pace(10, fps) or y - points[f - 1][2] < pace(3, fps):
             continue
-        if y - points[f + 1][2] < 1 or y - points[f + 2][2] < 3:
+        if y - points[f + 1][2] < pace(1, fps) or y - points[f + back][2] < pace(3, fps):
             continue
-        after = [points[j] for j in range(f + 1, f + 15) if j in points]
-        if len(after) < 6 or any(np.hypot(x - a, y - b) > 40 for _, a, b, _ in after):
+        after = [points[j] for j in range(f + 1, f + nframes(14, fps) + 1) if j in points]
+        if len(after) < nframes(6, fps) or any(np.hypot(x - a, y - b) > 40 for _, a, b, _ in after):
             continue
-        if not result or f - result[-1][0] > 15:
+        if not result or f - result[-1][0] > nframes(15, fps):
             result.append([f, x, y])
     return result
 
@@ -198,7 +211,7 @@ def combine(info, pred, path):
     Track IDs are kept independent; never draw a line through unrelated points.
     """
     raw = pred["raw"]
-    model = new_tracks(raw, info["cuts"])
+    model = new_tracks(raw, info["cuts"], info["fps"])
     base = info["points"]
     classic = {p[0]: p for p in base}
     points = []
@@ -222,7 +235,7 @@ def combine(info, pred, path):
         # Preserve good OpenCV trajectories through brief neural dropouts and
         # keep real direction changes as independent flight segments.
         join = False
-        if last is not None and f - last <= 3:
+        if last is not None and f - last <= nframes(3, info["fps"]):
             if b and last in model and model[last][3] == b[3]:
                 join = True
             elif a and last in classic and classic[last][3] == a[3] and not (b and last in model):

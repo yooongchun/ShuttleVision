@@ -15,7 +15,7 @@ function metricGrid(rows, key, title, unit) {
   return `<div><h3>${title} · ${unit}</h3><small>网前 ↑　画面左 → 右</small><div class="matrix">${grid
     .map((b, i) => {
       const label = ['前', '中', '后'][Math.floor(i / 3)] + ['左', '中', '右'][i % 3],
-        value = unit === '秒' ? (b.length / 30).toFixed(1) : b.length;
+        value = unit === '秒' ? (b.length / fps()).toFixed(1) : b.length;
       return `<button ${b.length ? `data-frame="${b[0]}"` : 'disabled'} title="${label} · ${value}${unit}，跳到首次出现" style="background:rgba(21,126,155,${0.06 + (0.88 * b.length) / max})">${value}</button>`;
     })
     .join('')}</div></div>`;
@@ -45,7 +45,7 @@ function renderInsights() {
   const types = {};
   for (const q of shots) if (q.kind !== '待判') types[q.kind] = (types[q.kind] || 0) + 1;
   const dominant = Object.entries(types).sort((a, b) => b[1] - a[1])[0];
-  let text = `<h3>本次复盘 · ${data.doubles ? '双打' : '单打'} / ${el('scope').selectedOptions[0].textContent}</h3><p>最长对抗 ${atButton(Math.ceil(longest.start * 30), clock(longest.start))}，持续 ${longest.duration} 秒。${group.length} 段中 ${n} 段已人工指定得分方。${n < group.length ? '未确认的回合不用于评价胜负。' : ''}</p>`;
+  let text = `<h3>本次复盘 · ${data.doubles ? '双打' : '单打'} / ${el('scope').selectedOptions[0].textContent}</h3><p>最长对抗 ${atButton(Math.ceil(longest.start * fps()), clock(longest.start))}，持续 ${longest.duration} 秒。${group.length} 段中 ${n} 段已人工指定得分方。${n < group.length ? '未确认的回合不用于评价胜负。' : ''}</p>`;
   if (n) {
     const buckets = [
       [0, 5, '短回合'],
@@ -73,7 +73,7 @@ function renderInsights() {
       text += `<div class="scroll">${table(
         ['击球时间', '球路候选', '初速 km/h', '均速 km/h', '最高 m', '过网净空 m', '飞行 s', '观测占比'],
         shots.map((q) => [
-          atButton(q.frame, clock(q.frame / 30)),
+          atButton(q.frame, clock(q.frame / fps())),
           q.kind,
           q.launch === null || q.launch === undefined ? '—' : '≈ ' + q.launch,
           q.speed ?? '—',
@@ -91,7 +91,7 @@ function renderInsights() {
     group.map((r) => {
       const s = r.score.after;
       return [
-        atButton(Math.ceil(r.start * 30), clock(r.start)),
+        atButton(Math.ceil(r.start * fps()), clock(r.start)),
         `<div title="${r.duration} 秒" class="tempo"><span style="width:${(100 * r.duration) / max}%"></span>${r.duration}s</div>`,
         r.contacts ?? '—',
         s.games.join(':'),
@@ -178,7 +178,7 @@ el('insightBody').onclick = (e) => {
   const f = e.target.dataset.frame;
   if (f === undefined) return;
   video.pause();
-  seek(+f / 30);
+  seek(+f / fps());
   el('stage').scrollIntoView({ block: 'center' });
 };
 el('montage').onclick = () => {

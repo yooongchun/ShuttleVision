@@ -20,6 +20,7 @@ import scoring
 from runtime_paths import sha256_file
 
 WEB = v.ROOT / "web"
+QUALITY_LABEL = {"original": "原画质", "compact": "压缩画质"}
 PORT = 8765
 HOST = f"127.0.0.1:{PORT}"
 status = {}
@@ -46,7 +47,7 @@ def analyse_players(d, job):
             if not a["corners"]:
                 raise ValueError("请先标定场地")
             report(2, "加载运动员姿态模型")
-            raw = players.infer(d / "video.mp4", report, players.far_region(a))
+            raw = players.infer(d / "video.mp4", report, players.far_region(a), fps=a["fps"])
             out = players.build(a, raw, report)
             v.save(d / "players.json", out)
             report(100, "姿态分析完成")
@@ -55,7 +56,7 @@ def analyse_players(d, job):
         report(-1, "姿态分析失败：" + str(e)[:140])
 
 
-def analyse(d, name, engine="opencv", source=None):
+def analyse(d, name, engine="opencv", source=None, quality="compact"):
     src = d / "input.mp4"
     dest = d / "video.mp4"
 
@@ -71,9 +72,10 @@ def analyse(d, name, engine="opencv", source=None):
                     out["points"] = out.pop("baseline")
                 shutil.copyfile(source / "video.mp4", dest)
             else:
-                report(2, "生成 30 fps 本地回放副本")
+                fps = v.source_fps(src)
+                report(2, f"生成{QUALITY_LABEL[quality]}回放副本 · {fps:g} fps")
                 sha = sha256_file(src)
-                v.normalize(src, dest)
+                v.normalize(src, dest, fps, quality)
                 report(23, "检测运动目标")
                 progress = (
                     (lambda n, text: report(23 + (n - 23) // 7, text))
@@ -90,7 +92,7 @@ def analyse(d, name, engine="opencv", source=None):
                 out["name"] = "TrackNetV3 · " + out["name"].removeprefix("TrackNetV3 · ")
             else:
                 label = "TrackNetV3 · " + name if engine == "tracknet" else name
-                out = v.finish(out, label, sha, report)
+                out = v.finish(out, label, sha, report, quality)
             v.save(d / "analysis.json", out)
             report(100, "分析完成")
     except Exception:
@@ -119,7 +121,7 @@ def edit(d, patch):
             or any(len(p) != 2 or not all(abs(x) < 5000 for x in p) for p in corners)
         ):
             raise ValueError("标定点无效")
-        if not isinstance(reference, int) or not 0 <= reference < round(a["duration"] * 30):
+        if not isinstance(reference, int) or not 0 <= reference < round(a["duration"] * a["fps"]):
             raise ValueError("标定帧无效")
         a["reference"] = reference
         a["camera"] = camera.follow(d / "video.mp4", a, reference) if compensate and corners else []
@@ -140,7 +142,7 @@ def edit(d, patch):
         last = r["end"]
         if r["winner"] not in ("A", "B", "-", "?", ""):
             raise ValueError("无效得分方")
-        if r["land"] and (len(r["land"]) != 3 or not r["start"] <= r["land"][0] / 30 <= last):
+        if r["land"] and (len(r["land"]) != 3 or not r["start"] <= r["land"][0] / a["fps"] <= last):
             raise ValueError("落点时间超出回合")
     if len(patch["initial"]) != 2 or not all(
         type(x) == int and 0 <= x <= 999 for x in patch["initial"]
@@ -158,6 +160,7 @@ def edit(d, patch):
 
 def export(d, overlay=False, selection=None):
     a = load(d)
+    quality = v.QUALITY[a.get("quality", "compact")]
     clips = []
     src = d / "video.mp4"
     target = d / (
@@ -198,7 +201,7 @@ def export(d, overlay=False, selection=None):
                         ),
                         key=lambda q: q[0],
                     )
-            encode(d / "video.mp4", src, a, launches, tracks, floors)
+            encode(d / "video.mp4", src, a, launches, tracks, floors, quality["overlay"])
         for i, r in enumerate(a["rallies"]):
             name = d / f"part{i}.mp4"
             clips.append(name)
@@ -217,7 +220,7 @@ def export(d, overlay=False, selection=None):
                     "-preset",
                     "veryfast",
                     "-crf",
-                    "18",
+                    quality["export"],
                     "-c:a",
                     "aac",
                     name,
@@ -380,8 +383,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
             if path == "/upload" and post:
                 engine = self.headers.get("X-Engine", "opencv")
+                quality = self.headers.get("X-Quality", "compact")
                 if engine not in ("tracknet", "opencv"):
                     raise ValueError("未知分析模式")
+                if quality not in v.QUALITY:
+                    raise ValueError("未知画质选项")
                 if engine == "tracknet" and not tracknet.MODEL.is_file():
                     raise ValueError("缺少 TrackNet 模型")
                 if not 32 < n < 20 * 1024**3:
@@ -402,7 +408,9 @@ class Handler(BaseHTTPRequestHandler):
                     src.unlink(missing_ok=True)
                     raise
                 status[d.name] = dict(percent=1, text="等待分析")
-                threading.Thread(target=analyse, args=(d, name, engine), daemon=True).start()
+                threading.Thread(
+                    target=analyse, args=(d, name, engine), kwargs={"quality": quality}, daemon=True
+                ).start()
                 return self.send(d.name)
             m = re.fullmatch(
                 r"/(sample|[0-9a-f]{32})/(status|video\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|enhance|render|players|court|insights|montage|clips\.mp4)",

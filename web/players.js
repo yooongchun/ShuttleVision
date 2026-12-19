@@ -37,12 +37,14 @@ function syncPose() {
   tracks = pose ? pose.tracks.map((rows) => new Map(rows.map((r) => [r[0], r]))) : [];
   rig = new Map((pose?.rig || []).map((r) => [r[0], r.slice(1)]));
   swingList = (pose?.events || []).filter((e) =>
-    rows().some((r) => e[0] >= r.start * 30 && e[0] <= r.end * 30 && (!r.land || e[0] < r.land[0] - 3)),
+    rows().some(
+      (r) => e[0] >= r.start * fps() && e[0] <= r.end * fps() && (!r.land || e[0] < r.land[0] - nframes(3)),
+    ),
   );
   for (const b of ['bones', 'figures', 'paths', 'swings']) $(b).hidden = !pose;
   $('swings').replaceChildren(
     new Option(`挥拍候选 · ${swingList.length} 次`, ''),
-    ...swingList.map(([f, s]) => new Option(`${playerLabel(s)}　${clock(f / 30)}`, f)),
+    ...swingList.map(([f, s]) => new Option(`${playerLabel(s)}　${clock(f / fps())}`, f)),
   );
   $('runPose').disabled = !data.corners || !canPose;
   $('runPose').textContent = !canPose
@@ -78,7 +80,7 @@ function initPlayers() {
     const f = +$('swings').value;
     video.pause();
     cancel();
-    seek(f / 30);
+    seek(f / fps());
     $('swings').value = '';
     $('stage').scrollIntoView({ block: 'nearest' });
   };
@@ -107,7 +109,7 @@ function initPlayers() {
     });
   };
 }
-function nearbySwing(frame, side, radius = 6) {
+function nearbySwing(frame, side, radius = nframes(6)) {
   return swingList.find((e) => e[1] === side && Math.abs(e[0] - frame) <= radius);
 }
 function showMotion(f) {
@@ -116,7 +118,7 @@ function showMotion(f) {
     const player = track.get(f),
       side = playerLabel(i);
     if (!player) return side + ' 暂不可见';
-    const event = nearbySwing(f, i, 3);
+    const event = nearbySwing(f, i, nframes(3));
     return `${side} ${event ? '· 疑似击球' : `${player[1].toFixed(1)}, ${player[2].toFixed(1)} m`}${player[3] ? ' · 插值' : ''}`;
   });
   $('poseLive').textContent = labels.join('　 /　 ');
@@ -131,7 +133,7 @@ function drawPlayers2D(c, f) {
     if (!row) return;
     const j = row[4],
       color = teamColor(side),
-      event = nearbySwing(f, side, 3);
+      event = nearbySwing(f, side, nframes(3));
     const valid = (k) => j[k][2] >= 0.26;
     c.globalAlpha = row[3] ? 0.55 : 0.92;
     c.setLineDash(row[3] ? [5, 5] : []);
@@ -188,7 +190,8 @@ function drawPaths2D(c, f, r) {
   const H = data.floor;
   if (!pose || !H || mode || !active('paths')) return;
   const m = cameraAt(f),
-    start = Math.ceil(r.start * 30);
+    start = Math.ceil(r.start * fps()),
+    tail = nframes(90);
   const project = (x, y) => {
     const w = H[2][0] * x + H[2][1] * y + H[2][2];
     if (w <= 0.02) return null;
@@ -204,7 +207,7 @@ function drawPaths2D(c, f, r) {
     const color = teamColor(side);
     let prev = null,
       foot = null;
-    for (let n = Math.max(start, f - 90); n <= f; n++) {
+    for (let n = Math.max(start, f - tail); n <= f; n++) {
       const row = track.get(n),
         p = row && project(row[1], row[2]);
       if (!p) {
@@ -213,7 +216,7 @@ function drawPaths2D(c, f, r) {
       }
       if (prev) {
         // Thin, translucent and fading: it hints at footwork without covering the court.
-        c.globalAlpha = 0.1 + 0.42 * (1 - (f - n) / 91);
+        c.globalAlpha = 0.1 + 0.42 * (1 - (f - n) / (tail + 1));
         c.beginPath();
         c.moveTo(prev[0], prev[1]);
         c.lineTo(p[0], p[1]);
@@ -250,7 +253,7 @@ function headAnchor(j) {
 // Current score of the end this player is on: the number the scoreboard shows for it.
 // In doubles both partners show the same team score.
 function endScore(side, f, r) {
-  const settled = f >= (r.land ? r.land[0] : r.end * 30 - 0.04);
+  const settled = f >= (r.land ? r.land[0] : r.end * fps() - 0.04);
   const s = score(idx + (settled ? 1 : 0), !settled);
   return s.swapped ? (side % 2 ? s.a : s.b) : side % 2 ? s.b : s.a;
 }
@@ -270,7 +273,8 @@ function drawCards(c, f, r) {
     // Speed is shown only ~1.5 s after the hit, so it is never read as a live value.
     const shot = speeds
       ? launches.findLast(
-          (q) => q.player === side && q.frame <= f && f - q.frame <= 45 && q.frame >= r.start * 30,
+          (q) =>
+            q.player === side && q.frame <= f && f - q.frame <= nframes(45) && q.frame >= r.start * fps(),
         )
       : null;
     const known = !!shot && typeof shot.launch === 'number',
@@ -379,17 +383,19 @@ function drawPlayers3D(c, f, p, k, line, r) {
     if (!row) return;
     const [, x, y, interpolated, j, b] = row,
       color = teamColor(side);
-    const event = nearbySwing(f, side, 8);
+    const event = nearbySwing(f, side, nframes(8));
     if (active('paths')) {
       let prev = null;
-      for (let n = Math.max(Math.ceil(r.start * 30), f - 66); n <= f; n += 2) {
+      const tail = nframes(66),
+        step = nframes(2);
+      for (let n = Math.max(Math.ceil(r.start * fps()), f - tail); n <= f; n += step) {
         const a = track.get(n);
         if (!a) {
           prev = null;
           continue;
         }
         const q = a.slice(1, 3);
-        c.globalAlpha = 0.55 * (1 - (f - n) / 70);
+        c.globalAlpha = 0.55 * (1 - (f - n) / (tail + 4));
         if (prev) line([prev, q], color, 1.6);
         prev = q;
       }
@@ -423,7 +429,7 @@ function drawPlayers3D(c, f, p, k, line, r) {
       elbow = b[hand - 2];
     if (j[hand][2] < 0.25) return;
     const dt = f - at,
-      blend = Math.max(0, 1 - Math.abs(dt) / 7);
+      blend = Math.max(0, 1 - Math.abs(dt) / nframes(7));
     const unitVec = (vec) => vec.map((t) => t / (Math.hypot(...vec) || 1));
     const dir = unitVec(wrist.map((u, i) => u - elbow[i]));
     const hitDir = unitVec(target.map((u, i) => u - track.get(at)[5][hand][i]));
@@ -440,7 +446,7 @@ function drawPlayers3D(c, f, p, k, line, r) {
     c.lineWidth = Math.max(1.4, k * 0.04);
     c.strokeStyle = '#ffedc2';
     c.stroke();
-    if (Math.abs(dt) < 3) {
+    if (Math.abs(dt) < nframes(3)) {
       c.beginPath();
       c.arc(tx, ty, 8 + Math.abs(dt) * 2, 0, 7);
       c.strokeStyle = '#e2ff84';

@@ -3,50 +3,112 @@
 import subprocess
 import math
 import vision as v
-from vision import cv, np
+from vision import cv, np, nframes
 
 
-def trail(image, points, frame, start):
+class Pen:
+    """Draw in 1280-wide replay coordinates on a frame of any size.
+
+    Coordinates and sizes are given as on a 1280-wide frame and scaled to the image,
+    so overlays stay sharp on an original-quality replay instead of being upscaled.
+    """
+
+    def __init__(self, image):
+        self.image = image
+        self.s = image.shape[1] / 1280
+
+    def at(self, p):
+        return int(round(p[0] * self.s)), int(round(p[1] * self.s))
+
+    def thick(self, n):
+        return n if n < 0 else max(1, round(n * self.s))
+
+    def line(self, a, b, color, thick):
+        cv.line(self.image, self.at(a), self.at(b), color, self.thick(thick), cv.LINE_AA)
+
+    def circle(self, c, radius, color, thick):
+        cv.circle(
+            self.image, self.at(c), round(radius * self.s), color, self.thick(thick), cv.LINE_AA
+        )
+
+    def rect(self, left, top, right, bottom, color, thick, smooth=False):
+        cv.rectangle(
+            self.image,
+            self.at((left, top)),
+            self.at((right, bottom)),
+            color,
+            self.thick(thick),
+            cv.LINE_AA if smooth else cv.LINE_8,
+        )
+
+    def polygon(self, pts, color):
+        pts = np.round(np.array(pts) * self.s).astype(np.int32)
+        cv.fillConvexPoly(self.image, pts, color, cv.LINE_AA)
+
+    def polyline(self, pts, color, thick):
+        line = np.round(np.array(pts) * self.s).astype(np.int32).reshape(-1, 1, 2)
+        cv.polylines(self.image, [line], False, color, self.thick(thick), cv.LINE_AA)
+
+    def ellipse(self, c, axes, color, thick):
+        axes = (round(axes[0] * self.s), round(axes[1] * self.s))
+        cv.ellipse(self.image, self.at(c), axes, 0, 0, 360, color, self.thick(thick), cv.LINE_AA)
+
+    def text(self, s, org, scale, color, thick):
+        cv.putText(
+            self.image, s, self.at(org), 0, scale * self.s, color, self.thick(thick), cv.LINE_AA
+        )
+
+    def text_width(self, s, scale, thick):
+        return round(cv.getTextSize(s, 0, scale * self.s, self.thick(thick))[0][0] / self.s)
+
+    def panel(self, left, top, right, bottom, strength=0.45):
+        """Translucent dark card: keep the court visible behind overlays."""
+        left, top = self.at((max(0, left), max(0, top)))
+        right, bottom = self.at((right, bottom))
+        area = self.image[top:bottom, left:right]
+        if area.size:
+            area[:] = (area * (1 - strength) + np.array([31, 18, 10]) * strength).astype(np.uint8)
+            cv.rectangle(
+                self.image,
+                (left, top),
+                (right - 1, bottom - 1),
+                (90, 80, 70),
+                self.thick(1),
+                cv.LINE_AA,
+            )
+
+
+def trail(pen, points, frame, start, fps):
     prev = None
-    for f in range(max(start, frame - 26), frame + 1):
+    tail = nframes(26, fps)
+    for f in range(max(start, frame - tail), frame + 1):
         if f not in points:
             continue
         _, x, y, key = points[f]
         p = round(x), round(y)
-        if prev and prev[1] == key and f - prev[0] <= 3:
-            alpha = (f - frame + 27) / 27
+        if prev and prev[1] == key and f - prev[0] <= nframes(3, fps):
+            alpha = (f - frame + tail + 1) / (tail + 1)
             thick = 2 if alpha > 0.55 else 1
             color = (round(80 * alpha), round(160 + 95 * alpha), round(120 + 105 * alpha))
             if f - prev[0] == 1:
-                cv.line(image, prev[2], p, (30, 50, 30), thick + 1, cv.LINE_AA)
-                cv.line(image, prev[2], p, color, thick, cv.LINE_AA)
+                pen.line(prev[2], p, (30, 50, 30), thick + 1)
+                pen.line(prev[2], p, color, thick)
             else:
                 dist = math.dist(prev[2], p)
                 n = max(1, math.ceil(dist / 9))
                 for j in range(0, n, 2):
                     u = np.array(prev[2])
                     step = (p - u) / n
-                    cv.line(
-                        image,
+                    pen.line(
                         tuple((u + step * j).astype(int)),
                         tuple((u + step * (j + 1)).astype(int)),
                         color,
                         thick,
-                        cv.LINE_AA,
                     )
         prev = f, key, p
         if f == frame:
-            cv.circle(image, p, 9, (20, 36, 25), 3, cv.LINE_AA)
-            cv.circle(image, p, 9, (96, 255, 225), 1, cv.LINE_AA)
-
-
-def panel(image, left, top, right, bottom, strength=0.45):
-    """Translucent dark card: keep the court visible behind overlays."""
-    left, top = max(0, left), max(0, top)
-    area = image[top:bottom, left:right]
-    if area.size:
-        area[:] = (area * (1 - strength) + np.array([31, 18, 10]) * strength).astype(np.uint8)
-        cv.rectangle(image, (left, top), (right - 1, bottom - 1), (90, 80, 70), 1, cv.LINE_AA)
+            pen.circle(p, 9, (20, 36, 25), 3)
+            pen.circle(p, 9, (96, 255, 225), 1)
 
 
 TEAM = [(209, 167, 40), (49, 118, 223)]
@@ -57,25 +119,26 @@ def head_anchor(j):
     """Point above the head from face keypoints; a raised racket arm must not move it."""
     head = [p for p in j[:5] if p[2] >= 0.26]
     sx, sy = (j[5][0] + j[6][0]) / 2, (j[5][1] + j[6][1]) / 2
-    hx, hy = (j[11][0] + j[12][0]) / 2, (j[11][1] + j[12][1]) / 2
+    hx, hy = (j[11][0] + j[12][0]) / 2, (j[12][1] + j[11][1]) / 2
     torso = max(24, math.hypot(sx - hx, sy - hy))
     if not head:
         return sx, sy - torso * 0.6
     return sum(p[0] for p in head) / len(head), min(p[1] for p in head) - torso * 0.22
 
 
-SPEED_FRAMES = 45  # launch speed stays on the card for ~1.5 s after the hit
+SPEED_SECONDS = 1.5  # launch speed stays on the card this long after the hit
 
 
-def paths(image, frame, start, floors, H, mats):
+def paths(pen, frame, start, floors, H, mats, fps):
     """Recent footwork of each player on the court floor of the real footage."""
     if H is None or not floors:
         return
-    layer = image.copy()
+    layer = pen.image.copy()
+    ink = Pen(layer)
     m = mats[min(frame, len(mats) - 1)] if mats is not None else None
     for side, track in enumerate(floors):
         runs, run = [], []
-        for n in range(max(start, frame - 90), frame + 1):
+        for n in range(max(start, frame - nframes(90, fps)), frame + 1):
             xy = track.get(n)
             p = H @ [xy[0], xy[1], 1.0] if xy is not None else None
             if p is None or p[2] <= 0.02:
@@ -89,15 +152,14 @@ def paths(image, frame, start, floors, H, mats):
             runs.append(run)
         color = TEAM[side % 2]
         for run in runs:
-            line = np.round(run).astype(np.int32).reshape(-1, 1, 2)
-            cv.polylines(layer, [line], False, color, 1, cv.LINE_AA)
+            ink.polyline(run, color, 1)
         if run and frame in track:
             foot = tuple(int(t) for t in np.round(run[-1]))
-            cv.ellipse(layer, foot, (13, 5), 0, 0, 360, color, 1, cv.LINE_AA)
-    cv.addWeighted(layer, 0.5, image, 0.5, 0, image)
+            ink.ellipse(foot, (13, 5), color, 1)
+    cv.addWeighted(layer, 0.5, pen.image, 0.5, 0, pen.image)
 
 
-def cards(image, frame, start, tracks, launches, doubles, fixed=(), scores=(0, 0)):
+def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0, 0)):
     """One card per player following the head; the launch speed shows briefly after a hit."""
     placed = list(fixed)
     for side, track in enumerate(tracks):
@@ -108,7 +170,9 @@ def cards(image, frame, start, tracks, launches, doubles, fixed=(), scores=(0, 0
             (
                 q
                 for q in reversed(launches)
-                if q[2] == side and start <= q[0] <= frame and frame - q[0] <= SPEED_FRAMES
+                if q[2] == side
+                and start <= q[0] <= frame
+                and frame - q[0] <= round(SPEED_SECONDS * fps)
             ),
             None,
         )
@@ -116,17 +180,17 @@ def cards(image, frame, start, tracks, launches, doubles, fixed=(), scores=(0, 0
         known = bool(shot) and shot[1] is not None
         value = str(shot[1]) if known else ""
         fresh = bool(shot)
-        (nw, _), _ = cv.getTextSize(name, 0, 0.6, 2)
-        (vw, _), _ = cv.getTextSize(value, 0, 0.75, 2) if value else ((0, 0), 0)
-        (uw, _), _ = cv.getTextSize("km/h", 0, 0.42, 1) if known else ((0, 0), 0)
+        nw = pen.text_width(name, 0.6, 2)
+        vw = pen.text_width(value, 0.75, 2) if value else 0
+        uw = pen.text_width("km/h", 0.42, 1) if known else 0
         # Score of this player's end; both partners of a doubles pair show the same one.
         pts = str(scores[side % 2])
-        (pw, _), _ = cv.getTextSize(pts, 0, 0.6, 2)
+        pw = pen.text_width(pts, 0.6, 2)
         sep, vx = 12 + nw + 9, 12 + nw + 19 + pw + 9
         w = vx + (vw if value else 0) + (5 + uw if known else 0) + 10
         h = 30
         ax, ay = head_anchor(j)
-        x = int(max(4, min(image.shape[1] - w - 4, ax - w / 2)))
+        x = int(max(4, min(1280 - w - 4, ax - w / 2)))
         y = int(max(4, ay - h - 9))
 
         def hits(box):
@@ -136,51 +200,34 @@ def cards(image, frame, start, tracks, launches, doubles, fixed=(), scores=(0, 0
         # Never sit under the scoreboard: slide sideways toward the middle.
         for box in fixed:
             if hits(box):
-                x = box[0] + box[2] + 8 if box[0] < image.shape[1] / 2 else box[0] - w - 8
+                x = box[0] + box[2] + 8 if box[0] < 640 else box[0] - w - 8
         # Stack upward when two heads are close instead of overlapping.
         while y > 4 and any(hits(box) for box in placed):
             y = max(4, y - h - 4)
         placed.append((x, y, w, h))
         color = TEAM[side % 2]
         px = int(max(x + 9, min(x + w - 9, ax)))
-        cv.fillConvexPoly(
-            image,
-            np.array([[px - 5, y + h], [px + 5, y + h], [px, y + h + 6]], np.int32),
-            (45, 32, 24),
-            cv.LINE_AA,
-        )
-        panel(image, x, y, x + w, y + h, 0.6)
-        cv.rectangle(
-            image, (x, y), (x + w - 1, y + h - 1), YELLOW if fresh else color, 2 if fresh else 1
-        )
-        cv.rectangle(image, (x + 4, y + 7), (x + 6, y + h - 8), color, -1)
-        cv.putText(image, name, (x + 12, y + 21), 0, 0.6, (250, 250, 250), 2, cv.LINE_AA)
-        cv.line(image, (x + sep, y + 8), (x + sep, y + h - 9), (150, 150, 150), 1, cv.LINE_AA)
-        cv.putText(image, pts, (x + sep + 10, y + 21), 0, 0.6, (250, 250, 250), 2, cv.LINE_AA)
+        pen.polygon([[px - 5, y + h], [px + 5, y + h], [px, y + h + 6]], (45, 32, 24))
+        pen.panel(x, y, x + w, y + h, 0.6)
+        pen.rect(x, y, x + w - 1, y + h - 1, YELLOW if fresh else color, 2 if fresh else 1)
+        pen.rect(x + 4, y + 7, x + 6, y + h - 8, color, -1)
+        pen.text(name, (x + 12, y + 21), 0.6, (250, 250, 250), 2)
+        pen.line((x + sep, y + 8), (x + sep, y + h - 9), (150, 150, 150), 1)
+        pen.text(pts, (x + sep + 10, y + 21), 0.6, (250, 250, 250), 2)
         if value:
             org = (x + vx, y + 22)
-            cv.putText(image, value, org, 0, 0.75, (10, 40, 60), 4, cv.LINE_AA)
-            cv.putText(
-                image, value, org, 0, 0.75, YELLOW if known else (222, 211, 201), 2, cv.LINE_AA
-            )
+            pen.text(value, org, 0.75, (10, 40, 60), 4)
+            pen.text(value, org, 0.75, YELLOW if known else (222, 211, 201), 2)
             if known:
-                cv.putText(
-                    image,
-                    "km/h",
-                    (org[0] + vw + 5, y + 21),
-                    0,
-                    0.42,
-                    (138, 233, 255),
-                    1,
-                    cv.LINE_AA,
-                )
+                pen.text("km/h", (org[0] + vw + 5, y + 21), 0.42, (138, 233, 255), 1)
 
 
-def encode(src, dest, info, launches=(), tracks=(), floors=()):
+def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
     cap = v.capture(src)
     w, h = map(int, [cap.get(3), cap.get(4)])
     if not w or not h:
         raise ValueError("回放不可用")
+    fps = info["fps"]
     points = {p[0]: p for p in info["points"]}
     from scoring import timeline
 
@@ -208,7 +255,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=()):
         "-s",
         f"{w}x{h}",
         "-r",
-        "30",
+        str(fps),
         "-i",
         "pipe:0",
         "-i",
@@ -224,7 +271,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=()):
         "-preset",
         "veryfast",
         "-crf",
-        "15",
+        str(crf),
         "-pix_fmt",
         "yuv420p",
         "-c:a",
@@ -238,82 +285,73 @@ def encode(src, dest, info, launches=(), tracks=(), floors=()):
                 ok, img = cap.read()
                 if not ok:
                     break
-                while idx + 1 < len(rows) and f >= rows[idx + 1]["start"] * 30:
+                while idx + 1 < len(rows) and f >= rows[idx + 1]["start"] * fps:
                     idx += 1
                 r = rows[idx]
                 land = r["land"]
-                at = land[0] if land else math.ceil(r["end"] * 30) - 1
+                at = land[0] if land else math.ceil(r["end"] * fps) - 1
                 state = states[idx]["after" if f >= at else "before"]
                 a, b = state["a"], state["b"]
                 if state["swapped"]:
                     a, b = b, a
                 uncertain = state["unknown"] or state["estimated"]
-                if r["start"] * 30 <= f < r["end"] * 30:
-                    canvas = img if w == 1280 else cv.resize(img, (1280, round(h * 1280 / w)))
-                    first = math.ceil(r["start"] * 30)
-                    paths(canvas, f, first, floors, H, mats)
-                    trail(canvas, points, f, first)
+                if r["start"] * fps <= f < r["end"] * fps:
+                    pen = Pen(img)
+                    first = math.ceil(r["start"] * fps)
+                    paths(pen, f, first, floors, H, mats, fps)
+                    trail(pen, points, f, first, fps)
                     left_score, right_score = f"{a:02d}", f"{b:02d}"
-                    (lw, _), _ = cv.getTextSize(left_score, 0, 1.05, 2)
-                    (rw, _), _ = cv.getTextSize(right_score, 0, 1.05, 2)
+                    lw = pen.text_width(left_score, 1.05, 2)
+                    rw = pen.text_width(right_score, 1.05, 2)
                     x = 25
                     board = 14 + 12 + 8 + 20 + 12 + lw + 30 + rw + 12 + 20 + 8 + 12 + 14
                     # Head cards: player name, plus launch speed shortly after a hit.
                     cards(
-                        canvas,
+                        pen,
                         f,
                         first,
                         tracks,
                         launches,
                         bool(info.get("doubles")),
+                        fps,
                         [(x, 24, board, 74)],
                         (a, b),
                     )
                     if land and f >= at:
                         p = tuple(round(x) for x in land[1:])
-                        cv.circle(canvas, p, 19, (100, 255, 225), 3, cv.LINE_AA)
-                        cv.putText(
-                            canvas,
+                        pen.circle(p, 19, (100, 255, 225), 3)
+                        pen.text(
                             "LAND" if r["verified"] else "LAND?",
                             (p[0] - 28, p[1] - 28),
-                            0,
                             0.55,
                             (255, 255, 255),
                             2,
-                            cv.LINE_AA,
                         )
                     # Horizontal scoreboard "A 00 : 01 B" on a translucent card.
-                    panel(canvas, x, 24, x + board, 98)
+                    pen.panel(x, 24, x + board, 98)
                     white = (250, 250, 250)
                     cx = x + 14 + 6
-                    cv.circle(canvas, (cx, 50), 6, (209, 167, 40), -1, cv.LINE_AA)
-                    cv.putText(canvas, "A", (cx + 14, 58), 0, 0.7, white, 2, cv.LINE_AA)
+                    pen.circle((cx, 50), 6, (209, 167, 40), -1)
+                    pen.text("A", (cx + 14, 58), 0.7, white, 2)
                     sx = cx + 14 + 20 + 12
-                    cv.putText(canvas, left_score, (sx, 62), 0, 1.05, white, 2, cv.LINE_AA)
-                    cv.putText(
-                        canvas, ":", (sx + lw + 9, 59), 0, 0.95, (104, 246, 193), 2, cv.LINE_AA
-                    )
+                    pen.text(left_score, (sx, 62), 1.05, white, 2)
+                    pen.text(":", (sx + lw + 9, 59), 0.95, (104, 246, 193), 2)
                     rx = sx + lw + 30
-                    cv.putText(canvas, right_score, (rx, 62), 0, 1.05, white, 2, cv.LINE_AA)
+                    pen.text(right_score, (rx, 62), 1.05, white, 2)
                     bx = rx + rw + 12
-                    cv.putText(canvas, "B", (bx, 58), 0, 0.7, white, 2, cv.LINE_AA)
-                    cv.rectangle(canvas, (bx + 22, 44), (bx + 33, 55), (49, 118, 223), -1)
-                    cv.putText(
-                        canvas,
+                    pen.text("B", (bx, 58), 0.7, white, 2)
+                    pen.rect(bx + 22, 44, bx + 33, 55, (49, 118, 223), -1)
+                    pen.text(
                         "RALLY %02d%s" % (idx + 1, "  *" if uncertain else ""),
                         (x + 14, 88),
-                        0,
                         0.5,
                         (225, 215, 200),
                         1,
-                        cv.LINE_AA,
                     )
-                    if w != 1280:
-                        img = cv.resize(canvas, (w, h))
                 proc.stdin.write(img.tobytes())
                 f += 1
             proc.stdin.close()
-            if proc.wait() or f != round(info["duration"] * 30):
+            if proc.wait() or f != round(info["duration"] * fps):
                 raise ValueError("轨迹视频编码不完整")
     finally:
         cap.release()

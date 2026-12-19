@@ -36,14 +36,30 @@ class UpgradeTests(unittest.TestCase):
 
     def test_brief_shake_not_a_cut(self):
         pts = [[f, 100 + f, 200, 0] for f in range(45) if f not in range(20, 24)]
-        a = dict(points=pts, cuts=list(range(20, 24)), duration=2, height=720, audio=[])
+        a = dict(points=pts, cuts=list(range(20, 24)), duration=2, height=720, audio=[], fps=30)
         self.assertEqual(len(segment(a)), 1)
         a["cuts"] = list(range(20, 29))
         self.assertEqual(len(segment(a)), 2)
+        # The same footage at 60 fps: twice the frames, and every frame span doubles
+        # with them, so the rally boundaries land on the same seconds.
+        fast = dict(
+            points=[[2 * f, 100 + f, 200, 0] for f in range(45) if f not in range(20, 24)],
+            cuts=list(range(40, 48)),
+            duration=2,
+            height=720,
+            audio=[],
+            fps=60,
+        )
+        self.assertEqual(len(segment(fast)), 1)
+        fast["cuts"] = list(range(40, 58))
+        self.assertEqual(len(segment(fast)), 2)
+        for slow, quick in zip(segment(a), segment(fast)):
+            self.assertAlmostEqual(slow["start"], quick["start"], places=2)
+            self.assertAlmostEqual(slow["end"], quick["end"], places=2)
 
     def test_camera(self):
         mats = camera.matrices(
-            dict(duration=1, camera=[[0, 1, 0, 0, 0, 1, 0], [20, 1, 0, 100, 0, 1, 50]])
+            dict(duration=1, fps=30, camera=[[0, 1, 0, 0, 0, 1, 0], [20, 1, 0, 100, 0, 1, 50]])
         )
         np.testing.assert_allclose(camera.unwarp(mats, 10, [100, 100]), [50, 75])
         im = np.zeros((720, 1280, 3), np.uint8)
@@ -68,7 +84,7 @@ class UpgradeTests(unittest.TestCase):
 
     def test_motion_gaps(self):
         rows = [[f, 0, -3, 0] for f in range(10)] + [[f, 2, -3, 0] for f in range(20, 30)]
-        metric = analysis.metric(rows, [], 0)
+        metric = analysis.metric(rows, [], 0, False, 30)
         self.assertEqual(metric["distance"], 0)
         self.assertEqual(metric["seconds"], 0.4)
         self.assertEqual(sum(map(len, metric["bins"])), 20)
@@ -77,9 +93,9 @@ class UpgradeTests(unittest.TestCase):
         xyz = {i: [0, -3 + i * 0.3, 2] for i in range(21)}
         first = [0, 0, 9, 0, -3, 2]
         last = [20, 1, 10, 0, 3, 2]
-        self.assertEqual(flights.describe(first, last, xyz, set(xyz), set())["speed"], 32.4)
-        self.assertIsNone(flights.describe(first, last, xyz, set(xyz), {10})["speed"])
-        self.assertIsNone(flights.describe(first, last, xyz, {1, 2}, set())["speed"])
+        self.assertEqual(flights.describe(first, last, xyz, set(xyz), set(), 30)["speed"], 32.4)
+        self.assertIsNone(flights.describe(first, last, xyz, set(xyz), {10}, 30)["speed"])
+        self.assertIsNone(flights.describe(first, last, xyz, {1, 2}, set(), 30)["speed"])
 
     def test_launch_speed(self):
         import vision
@@ -98,13 +114,13 @@ class UpgradeTests(unittest.TestCase):
 
         obs = {100 + i: pixel(i) for i in range(9)}
         event = [100, 0, 9, *start]
-        speed = flights.launch_speed(event, None, 200, obs, set(), (H, z))
+        speed = flights.launch_speed(event, None, 200, obs, set(), (H, z), 30)
         self.assertAlmostEqual(speed, 90, delta=9)
         # Too few outgoing samples, a cut, or no calibration: no number at all.
         few = {f: obs[f] for f in (100, 101, 102)}
-        self.assertIsNone(flights.launch_speed(event, None, 200, few, set(), (H, z)))
-        self.assertIsNone(flights.launch_speed(event, None, 200, obs, {100}, (H, z)))
-        self.assertIsNone(flights.launch_speed(event, None, 200, obs, set(), None))
+        self.assertIsNone(flights.launch_speed(event, None, 200, few, set(), (H, z), 30))
+        self.assertIsNone(flights.launch_speed(event, None, 200, obs, {100}, (H, z), 30))
+        self.assertIsNone(flights.launch_speed(event, None, 200, obs, set(), None, 30))
 
     def test_inferred_winner(self):
         import vision
@@ -114,6 +130,7 @@ class UpgradeTests(unittest.TestCase):
                 corners=[[360, 150], [920, 150], [1200, 650], [80, 650]],
                 height=720,
                 duration=10,
+                fps=30,
                 doubles=False,
                 initial=[0, 0],
                 cuts=[],
@@ -160,7 +177,7 @@ class UpgradeTests(unittest.TestCase):
                     )
 
         with patch.object(players, "candidates", observations):
-            tracks = players.associate(dict(doubles=True, cuts=[]), range(11), None, None)
+            tracks = players.associate(dict(doubles=True, cuts=[], fps=30), range(11), None, None)
         self.assertEqual(len(tracks), 4)
         for track in tracks:
             self.assertEqual(len(track), 11)
