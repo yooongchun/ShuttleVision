@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_paths as paths
 import server
+import media
 import vision as v
 
 
@@ -117,6 +118,26 @@ class Playback(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertEqual(result["step"], 5)
 
+    def test_review_export_respects_player_and_visible_layers(self):
+        import workflow
+        d = self.root / "sample"
+        d.mkdir()
+        rows = [dict(start=0, end=15, winner="A", land=None, verified=False)]
+        info = dict(name="match", duration=15, corners=None, initial=[0, 0], height=720,
+                    rallies=rows, points=[], xyz=[], cuts=[], fps=30, doubles=False)
+        v.save(d / "analysis.json", workflow.prepare(info, has_pose=True))
+        v.save(d / "players.json", dict(tracks=[[[1, 0, -1, 0, []]], [[1, 0, 1, 0, []]]]))
+        options = {"layers": ["bones", "retain"], "player": "1"}
+        with (patch("analysis.analyse", return_value={"players": 2, "rallies": []}),
+              patch("annotated.encode") as encode, patch.object(v, "ff")):
+            status, _, _ = self.request("/sample/render", "POST", json.dumps(options), {"X-Selected": "1"})
+        self.assertEqual(status, 200)
+        rendered, _, tracks, floors = encode.call_args.args[2:6]
+        self.assertEqual(rendered["layers"], options["layers"])
+        self.assertEqual(tracks, [{}, {1: []}])
+        self.assertEqual(floors, [{}, {1: [0, 1]}])
+        self.assertEqual(server.load(d)["rallies"][0]["winner"], "A")
+
     def test_browser_ranges(self):
         d = self.root / "sample"
         d.mkdir()
@@ -135,12 +156,13 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.request("/")[0], 200)
         self.assertEqual(json.loads(self.request("/api")[2]), [])
         src = self.root / "原片 sample.mp4"
-        # Import quality: compact fits the replay into 1280x720, original keeps the
-        # source resolution. Both keep the source frame rate.
+        # A missing quality header selects proxy. Old original-mode clients remain compatible.
         cases = [
             (30, "compact", "320x180", (1280, 720)),
             (60, "compact", "320x180", (1280, 720)),
             (30, "original", "1920x1080", (1920, 1080)),
+            (60, "proxy", "1600x900", (1280, 720)),
+            (60, "direct", "320x180", (320, 180)),
         ]
         for rate, quality, source_size, size in cases:
             with self.subTest(rate=rate, quality=quality):
@@ -161,12 +183,10 @@ class Playback(unittest.TestCase):
                         src,
                     ]
                 )
-                status, _, body = self.request(
-                    "/upload",
-                    "POST",
-                    src.read_bytes(),
-                    {"X-Name": "%E6%AF%94%E8%B5%9B.mp4", "X-Quality": quality},
-                )
+                headers = {"X-Name": "%E6%AF%94%E8%B5%9B.mp4"}
+                if quality != "proxy":
+                    headers["X-Quality"] = quality
+                status, _, body = self.request("/upload", "POST", src.read_bytes(), headers)
                 self.assertEqual(status, 200)
                 key = json.loads(body)
                 base = "/" + key + "/"
@@ -179,7 +199,20 @@ class Playback(unittest.TestCase):
                 info = json.loads(self.request(base + "analysis")[2])
                 self.assertEqual(info["name"], "比赛.mp4")
                 self.assertEqual(info["duration"], 1)
-                # The replay and every export keep the frame rate and size chosen at import.
+                d = self.root / key
+                source_dims = list(map(int, source_size.split("x")))
+                self.assertEqual(info["sourceSize"], source_dims)
+                self.assertFalse((d / "input.mp4").exists())
+                self.assertEqual((d / "source.mp4").exists(), quality == "proxy")
+                if quality in ("direct", "proxy"):
+                    self.assertEqual(media.master(d, info).read_bytes(), src.read_bytes())
+                if quality == "proxy":
+                    self.assertEqual(self.request(base + "source.mp4", "HEAD")[0], 200)
+                    status, _, block = self.request(base + "source.mp4", headers={"Range": "bytes=5-63"})
+                    self.assertEqual((status, block), (206, src.read_bytes()[5:64]))
+                    with media.frames(media.inference_video(d, info), 6, 8) as stream:
+                        self.assertEqual([im.shape[:2] for im in stream], [(900, 1600)] * 2)
+                export_size = tuple(source_dims) if quality == "proxy" else size
                 self.assertEqual(info["fps"], rate)
                 self.assertEqual(info["quality"], quality)
                 self.assertEqual(info["size"], list(size))
@@ -198,10 +231,52 @@ class Playback(unittest.TestCase):
                             self.assertEqual(cap.get(v.cv.CAP_PROP_FPS), rate)
                             width = cap.get(v.cv.CAP_PROP_FRAME_WIDTH)
                             height = cap.get(v.cv.CAP_PROP_FRAME_HEIGHT)
-                            self.assertEqual((width, height), size)
+                            self.assertEqual((width, height), export_size)
                             self.assertEqual(round(cap.get(v.cv.CAP_PROP_FRAME_COUNT)), rate)
                         finally:
                             cap.release()
+                if quality == "proxy":
+                    (d / "source.mp4").unlink()
+                    with self.assertRaisesRegex(ValueError, "原片"):
+                        server.export(d)
+                    with self.assertRaisesRegex(ValueError, "原片"):
+                        media.inference_video(d, info)
+
+    @unittest.skipUnless(v.FF, "FFmpeg not installed")
+    def test_variable_rate_seeks_and_selected_silent_exports(self):
+        d = self.root / "sample"
+        d.mkdir()
+        v.ff([
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:duration=4",
+            "-vf", "select='if(lt(t,2),not(mod(n,2)),1)'", "-fps_mode", "vfr",
+            "-c:v", "libx264", "-g", 30, d / "input.mp4",
+        ])
+        server.analyse(d, "variable.mp4")
+        info = server.load(d)
+        fps = info["fps"]
+        original = media.inference_video(d, info)
+        with media.frames(original, 0, 135) as stream:
+            reference = [im for i, im in enumerate(stream) if i >= 128]
+        with media.frames(original, 128, 135) as stream:
+            actual = list(stream)
+        self.assertTrue(v.np.array_equal(reference, actual))
+        self.assertEqual(info["size"], [320, 180])  # no upscaling a small source
+        info["workflow"]["padding"] = 0
+        info["rallies"] = [
+            dict(uid=str(i), start=start / fps, end=(start + 15) / fps, selected=i != 1,
+                 land=None, verified=False, winner="")
+            for i, start in enumerate((15, 65, 120))
+        ]
+        v.save(d / "analysis.json", info)
+        for overlay, file in [(False, "rallies.mp4"), (True, "highlight.mp4")]:
+            server.export(d, overlay=overlay, selected_only=True)
+            cap = v.capture(d / file)
+            try:
+                self.assertEqual(cap.get(v.cv.CAP_PROP_FRAME_COUNT), 30)
+                self.assertAlmostEqual(cap.get(v.cv.CAP_PROP_FPS), fps, delta=0.1)
+            finally:
+                cap.release()
+            self.assertFalse((d / "overlay-temp.mp4").exists())
 
 
 if __name__ == "__main__":

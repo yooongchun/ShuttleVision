@@ -3,6 +3,7 @@
 import math
 import time
 from inference import progress
+import media
 import vision as v
 from vision import BASE_FPS, cv, np, nframes, pace
 
@@ -139,40 +140,22 @@ def infer_range(path, report, region, start, stop, *, fps, net=None):
     """
     if net is None:
         net = v.load_net(MODEL, SHA)
-    cap = v.capture(path)
     old = cv.getNumThreads()
     began = time.monotonic()
     out = []
-    total = max(1, int(stop) - int(start))
-    limit = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
-    total = min(total, max(0, limit - int(start)))
-    if total <= 0:
-        cap.release()
-        cv.setNumThreads(old)
-        raise ValueError("姿态分段超出视频范围")
+    total = stop - start
     try:
         cv.setNumThreads(4)
-        at = 0
-        if start > 0:
-            cap.set(cv.CAP_PROP_POS_FRAMES, int(start))
-            at = int(round(cap.get(cv.CAP_PROP_POS_FRAMES)))
-            if at > int(start):
-                raise ValueError("回放定位不准确")
-        while at < int(start) and cap.grab():
-            at += 1
-        while len(out) < total:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            people = detect(net, frame)
-            out.append(people + zoom_detect(net, frame, region))
-            if len(out) % nframes(24, fps) == 0 or len(out) == total:
-                report(
-                    3 + int(83 * len(out) / total),
-                    "姿态 · " + progress(net, began, len(out), total),
-                )
+        with media.frames(path, start, stop) as frames:
+            for frame in frames:
+                people = detect(net, frame)
+                out.append(people + zoom_detect(net, frame, region))
+                if len(out) % nframes(24, fps) == 0 or len(out) == total:
+                    report(
+                        3 + int(83 * len(out) / total),
+                        "姿态 · " + progress(net, began, len(out), total),
+                    )
     finally:
-        cap.release()
         cv.setNumThreads(old)
     if len(out) != total:
         raise ValueError("姿态分段读取不完整")

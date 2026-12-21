@@ -1,7 +1,8 @@
-"""Encode a clean replay with the selected trajectories, score and audio."""
+"""Encode a clean replay with the selected trajectories and audio."""
 
 import subprocess
 import math
+import media
 import vision as v
 from vision import cv, np, nframes
 
@@ -80,7 +81,7 @@ class Pen:
 
 def trail(pen, points, frame, start, fps):
     prev = None
-    tail = nframes(26, fps)
+    tail = nframes(12, fps)  # Same 0.4 s window as the browser replay.
     for f in range(max(start, frame - tail), frame + 1):
         if f not in points:
             continue
@@ -129,31 +130,24 @@ def head_anchor(j):
 SPEED_SECONDS = 1.5  # launch speed stays on the card this long after the hit
 
 
-def paths(pen, frame, start, floors, H, mats, fps, history=None):
-    """Recent footwork of each player on the court floor of the real footage."""
+def paths(pen, frame, start, floors, H, mats, history, landed):
+    """Add only this frame to the retained path; never connect gaps or rallies."""
     if H is None or not floors:
         return
     layer = pen.image.copy()
     ink = Pen(layer)
     m = mats[min(frame, len(mats) - 1)] if mats is not None else None
     for side, track in enumerate(floors):
-        # Retained lines accumulate in the reference view, not in screen coordinates.
-        if history is not None:
-            if frame == start:
-                history[side] = [[]]
-            runs = history[side]
-            first = frame
+        if frame == start:
+            history[side] = [[]]
+        runs = history[side]
+        xy = None if landed else track.get(frame)
+        point = H @ [*xy, 1.0] if xy is not None else None
+        if point is None or point[2] <= 0.02:
+            if runs[-1]:
+                runs.append([])
         else:
-            runs = [[]]
-            first = max(start, frame - nframes(90, fps))
-        for n in range(first, frame + 1):
-            xy = track.get(n)
-            p = H @ [xy[0], xy[1], 1.0] if xy is not None else None
-            if p is None or p[2] <= 0.02:
-                if runs[-1]:
-                    runs.append([])
-                continue
-            runs[-1].append(p[:2] / p[2])
+            runs[-1].append(point[:2] / point[2])
         color = TEAM[side % 2]
         for run in runs:
             if not run:
@@ -163,10 +157,7 @@ def paths(pen, frame, start, floors, H, mats, fps, history=None):
                 points = points @ m[:, :2].T + m[:, 2]
             points = np.clip(points, -4000, 4000)
             if len(points) > 1:
-                ink.polyline(points, color, 1)
-        if runs[-1] and frame in track:
-            foot = tuple(int(t) for t in np.round(points[-1]))
-            ink.ellipse(foot, (13, 5), color, 1)
+                ink.polyline(points, color, 1.5)
     cv.addWeighted(layer, 0.5, pen.image, 0.5, 0, pen.image)
 
 
@@ -182,9 +173,9 @@ def skeletons(pen, frame, tracks):
                 pen.line(joints[a], joints[b], TEAM[i % 2], 3)
 
 
-def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0, 0)):
+def cards(pen, frame, start, tracks, launches, doubles, fps):
     """One card per player following the head; the launch speed shows briefly after a hit."""
-    placed = list(fixed)
+    placed = []
     for side, track in enumerate(tracks):
         j = track.get(frame)
         if j is None:
@@ -206,12 +197,7 @@ def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0
         nw = pen.text_width(name, 0.6, 2)
         vw = pen.text_width(value, 0.75, 2) if value else 0
         uw = pen.text_width("km/h", 0.42, 1) if known else 0
-        # Score of this player's end; both partners of a doubles pair show the same one.
-        pts = str(scores[side % 2]) if scores else ""
-        pw = pen.text_width(pts, 0.6, 2)
-        sep, vx = 12 + nw + 9, 12 + nw + 19 + pw + 9
-        if not scores:
-            vx = sep
+        vx = 12 + nw + (9 if value else 0)
         w = vx + (vw if value else 0) + (5 + uw if known else 0) + 10
         h = 30
         ax, ay = head_anchor(j)
@@ -222,10 +208,6 @@ def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0
             bx, by, bw, bh = box
             return x < bx + bw + 4 and bx < x + w + 4 and y < by + bh + 3 and by < y + h + 3
 
-        # Never sit under the scoreboard: slide sideways toward the middle.
-        for box in fixed:
-            if hits(box):
-                x = box[0] + box[2] + 8 if box[0] < 640 else box[0] - w - 8
         # Stack upward when two heads are close instead of overlapping.
         while y > 4 and any(hits(box) for box in placed):
             y = max(4, y - h - 4)
@@ -237,9 +219,6 @@ def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0
         pen.rect(x, y, x + w - 1, y + h - 1, YELLOW if fresh else color, 2 if fresh else 1)
         pen.rect(x + 4, y + 7, x + 6, y + h - 8, color, -1)
         pen.text(name, (x + 12, y + 21), 0.6, (250, 250, 250), 2)
-        if scores:
-            pen.line((x + sep, y + 8), (x + sep, y + h - 9), (150, 150, 150), 1)
-            pen.text(pts, (x + sep + 10, y + 21), 0.6, (250, 250, 250), 2)
         if value:
             org = (x + vx, y + 22)
             pen.text(value, org, 0.75, (10, 40, 60), 4)
@@ -248,18 +227,16 @@ def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0
                 pen.text("km/h", (org[0] + vw + 5, y + 21), 0.42, (138, 233, 255), 1)
 
 
-def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
-    cap = v.capture(src)
-    w, h = map(int, [cap.get(3), cap.get(4)])
-    if not w or not h:
-        raise ValueError("回放不可用")
+def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
+           *, first=0, stop=None, index=None):
+    """Render just one selected interval, keeping absolute frame indices."""
+    w, h = media.size(info) if info.get("size") else media.dimensions(src)
+    w, h = w - w % 2, h - h % 2
     fps = info["fps"]
+    stop = round(info["duration"] * fps) if stop is None else stop
+    original = media.Original(src, fps, w, h, round(info["duration"] * fps))
     points = {p[0]: p for p in info["points"]}
-    from scoring import timeline
-
-    layers = info.get("layers", ["ball", "paths", "cards", "score"])
-    scoring = info.get("workflow", {}).get("scoring", True) and "score" in layers
-    states = timeline(info)
+    layers = info.get("layers", ["ball", "retain", "cards"])
     rows = info["rallies"]
     history = [[[]] for _ in floors] if "retain" in layers else None
     H = mats = None
@@ -268,9 +245,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
 
         H = v.geometry(info["corners"], info["height"])[0]
         mats = camera.matrices(info)
-    idx = 0
-    # Preserve timestamps by rendering one frame per normalized frame, then use
-    # the same accurate segment cutter used for the unannotated export.
+    idx = index or 0
     cmd = [
         v.FF,
         "-nostdin",
@@ -284,15 +259,23 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
         "-s",
         f"{w}x{h}",
         "-r",
-        str(fps),
+        v.frame_rate(fps),
         "-i",
         "pipe:0",
+        "-ss",
+        str(first / fps),
+        "-t",
+        str((stop - first) / fps),
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "mov",
         "-i",
         str(src),
         "-map",
         "0:v",
         "-map",
-        "1:a?",
+        "1:a:0?",
         "-c:v",
         "libx264",
         "-threads",
@@ -304,90 +287,41 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
         "-pix_fmt",
         "yuv420p",
         "-c:a",
-        "copy",
+        "pcm_s16le" if dest.suffix == ".mov" else "aac",
         str(dest),
     ]
-    f = 0
-    try:
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
-            while True:
-                ok, img = cap.read()
-                if not ok:
-                    break
+    with original.frames(first, stop) as frames, subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
+        for f, raw in enumerate(frames, first):
+            img = raw.copy()
+            if index is None:
                 while idx + 1 < len(rows) and f >= rows[idx + 1]["start"] * fps:
                     idx += 1
-                r = rows[idx]
-                land = r["land"]
-                at = land[0] if land else math.ceil(r["end"] * fps) - 1
-                state = states[idx]["after" if f >= at else "before"]
-                a, b = state["a"], state["b"]
-                if state["swapped"]:
-                    a, b = b, a
-                uncertain = state["unknown"] or state["estimated"]
-                if r["start"] * fps <= f < r["end"] * fps:
-                    pen = Pen(img)
-                    first = math.ceil(r["start"] * fps)
-                    if "paths" in layers or "retain" in layers:
-                        paths(pen, f, first, floors, H, mats, fps, history)
-                    if "bones" in layers:
-                        skeletons(pen, f, tracks)
-                    if "ball" in layers:
-                        trail(pen, points, f, first, fps)
-                    left_score, right_score = f"{a:02d}", f"{b:02d}"
-                    lw = pen.text_width(left_score, 1.05, 2)
-                    rw = pen.text_width(right_score, 1.05, 2)
-                    x = 25
-                    board = 14 + 12 + 8 + 20 + 12 + lw + 30 + rw + 12 + 20 + 8 + 12 + 14
-                    # Head cards: player name, plus launch speed shortly after a hit.
-                    if "cards" in layers:
-                        scores = (b, a) if r.get("identity", [0])[0] % 2 else (a, b)
-                        cards(
-                            pen,
-                            f,
-                            first,
-                            tracks,
-                            launches,
-                            bool(info.get("doubles")),
-                            fps,
-                            [(x, 24, board, 74)] if scoring else [],
-                            scores if scoring else None,
-                        )
-                    if "ball" in layers and land and f >= at:
-                        p = tuple(round(x) for x in land[1:])
-                        pen.circle(p, 19, (100, 255, 225), 3)
-                        pen.text(
-                            "LAND" if r["verified"] else "LAND?",
-                            (p[0] - 28, p[1] - 28),
-                            0.55,
-                            (255, 255, 255),
-                            2,
-                        )
-                    if scoring:
-                        # Horizontal scoreboard "A 00 : 01 B" on a translucent card.
-                        pen.panel(x, 24, x + board, 98)
-                        white = (250, 250, 250)
-                        cx = x + 14 + 6
-                        pen.circle((cx, 50), 6, (209, 167, 40), -1)
-                        pen.text("A", (cx + 14, 58), 0.7, white, 2)
-                        sx = cx + 14 + 20 + 12
-                        pen.text(left_score, (sx, 62), 1.05, white, 2)
-                        pen.text(":", (sx + lw + 9, 59), 0.95, (104, 246, 193), 2)
-                        rx = sx + lw + 30
-                        pen.text(right_score, (rx, 62), 1.05, white, 2)
-                        bx = rx + rw + 12
-                        pen.text("B", (bx, 58), 0.7, white, 2)
-                        pen.rect(bx + 22, 44, bx + 33, 55, (49, 118, 223), -1)
-                        pen.text(
-                            "RALLY %02d%s" % (idx + 1, "  *" if uncertain else ""),
-                            (x + 14, 88),
-                            0.5,
-                            (225, 215, 200),
-                            1,
-                        )
-                proc.stdin.write(img.tobytes())
-                f += 1
-            proc.stdin.close()
-            if proc.wait() or f != round(info["duration"] * fps):
-                raise ValueError("轨迹视频编码不完整")
-    finally:
-        cap.release()
+            r = rows[idx]
+            land = r["land"]
+            at = land[0] if land else math.ceil(r["end"] * fps) - 1
+            if r["start"] * fps <= f < r["end"] * fps:
+                pen = Pen(img)
+                rally_start = math.ceil(r["start"] * fps)
+                if "retain" in layers:
+                    paths(pen, f, rally_start, floors, H, mats, history, bool(land and f > at))
+                if "bones" in layers:
+                    skeletons(pen, f, tracks)
+                if "ball" in layers:
+                    trail(pen, points, f, rally_start, fps)
+                if "cards" in layers or "bones" in layers:
+                    cards(pen, f, rally_start, tracks, launches if "cards" in layers else [],
+                          bool(info.get("doubles")), fps)
+                if "ball" in layers and land and f >= at:
+                    p = tuple(round(x) for x in land[1:])
+                    pen.circle(p, 19, (100, 255, 225), 3)
+                    pen.text(
+                        "LAND" if r["verified"] else "LAND?",
+                        (p[0] - 28, p[1] - 28),
+                        0.55,
+                        (255, 255, 255),
+                        2,
+                    )
+            proc.stdin.write(memoryview(img).cast("B"))
+        proc.stdin.close()
+        if proc.wait():
+            raise ValueError("轨迹视频编码不完整")

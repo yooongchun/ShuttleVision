@@ -42,56 +42,15 @@ function syncPose() {
     ),
   );
   syncFootHeat();
-  for (const b of ['bones', 'figures', 'paths', 'swings']) $(b).hidden = !pose;
-  $('swings').replaceChildren(
-    new Option(`挥拍候选 · ${swingList.length} 次`, ''),
-    ...swingList.map(([f, s]) => new Option(`${playerLabel(s)}　${clock(f / fps())}`, f)),
-  );
-  $('runPose').disabled = !data.corners || !canPose;
-  $('poseNote').textContent = pose
-    ? `${pose.backend || 'OpenCV CPU'} · ${tracks.map((t, k) => playerLabel(k) + ' ' + t.size + ' 帧').join(' / ')}（含短时插值） · ${data.doubles ? '双打实验模式，交叉遮挡时编号可能互换。' : ''}手腕、拍头方向与深度为估算。`
-    : !data.corners
-      ? '请先标定球场。'
-      : rawPose
-        ? '场地标定或人数已变化，请重新分析姿态。'
-        : '请在运动员分析页选择单双打并分析姿态。';
-  $('poseLive').textContent = '';
-  dirty = true;
 }
 function initPlayers() {
-  $('wide').onclick = () => {
-    main.classList.toggle('wide');
-    $('wide').textContent = main.classList.contains('wide') ? '还原' : '放大';
+  $('bones').onclick = () => {
+    $('bones').setAttribute('aria-pressed', $('bones').classList.toggle('on'));
     dirty = true;
-  };
-  for (const name of ['bones', 'figures', 'paths'])
-    $(name).onclick = () => {
-      $(name).classList.toggle('on');
-      dirty = true;
-    };
-  $('swings').onchange = () => {
-    if (!$('swings').value) return;
-    const f = +$('swings').value;
-    video.pause();
-    cancel();
-    seek(f / fps());
-    $('swings').value = '';
-    $('stage').scrollIntoView({ block: 'nearest' });
   };
 }
 function nearbySwing(frame, side, radius = nframes(6)) {
   return swingList.find((e) => e[1] === side && Math.abs(e[0] - frame) <= radius);
-}
-function showMotion(f) {
-  if (!pose) return;
-  const labels = tracks.map((track, i) => {
-    const player = track.get(f),
-      side = playerLabel(i);
-    if (!player) return side + ' 暂不可见';
-    const event = nearbySwing(f, i, nframes(3));
-    return `${side} ${event ? '· 疑似击球' : `${player[1].toFixed(1)}, ${player[2].toFixed(1)} m`}${player[3] ? ' · 插值' : ''}`;
-  });
-  $('poseLive').textContent = labels.join('　 /　 ');
 }
 // Hit-test visible joints; prefer the nearest player when two silhouettes overlap.
 function playerAt(f, [x, y]) {
@@ -111,12 +70,17 @@ function playerAt(f, [x, y]) {
   });
   return nearest;
 }
+function visiblePlayer(side) {
+  const player = $('heatPlayer').value;
+  return player === 'all' || +player === side;
+}
 function drawPlayers2D(c, f) {
   if (!pose || !active('bones') || mode) return;
   c.save();
   c.lineCap = 'round';
   c.lineJoin = 'round';
   tracks.forEach((track, side) => {
+    if (!visiblePlayer(side)) return;
     const row = track.get(f);
     if (!row) return;
     const j = row[4],
@@ -152,11 +116,11 @@ function drawPlayers2D(c, f) {
   });
   c.restore();
 }
-// Scoreboard and rally badge rectangles in replay pixels.
+// Rally badge rectangle in replay pixels.
 function overlayBoxes() {
   const [k, x0, y0] = bounds(),
     o = overlay.getBoundingClientRect();
-  return ['score', 'badge'].map((name) => {
+  return ['badge'].map((name) => {
     const b = $(name).getBoundingClientRect();
     return [(b.left - o.left - x0) / k, (b.top - o.top - y0) / k, b.width / k, b.height / k];
   });
@@ -181,13 +145,10 @@ function projectFoot(x, y) {
   return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w];
 }
 function drawPaths2D(c, f, r) {
-  const recent = active('paths');
-  const retain = !mode && !$('heatToggle').hidden && active('heatToggle');
+  const retain = pose && data.floor && !mode && active('heatToggle');
   $('heatKey').hidden = !retain;
-  if (!pose || !data.floor || mode || (!recent && !retain)) return;
-  const m = cameraAt(f),
-    start = Math.ceil(r.start * fps()),
-    tail = nframes(90);
+  if (!retain) return;
+  const m = cameraAt(f);
   c.save();
   c.beginPath();
   c.rect(0, 0, 1280, data.height);
@@ -197,43 +158,7 @@ function drawPaths2D(c, f, r) {
   // Butt caps: overlapping round caps would show as darker beads on a translucent line.
   c.lineCap = 'butt';
   c.lineJoin = 'round';
-  if (retain) drawFootHistory(c, f, r);
-  if (!recent) {
-    c.restore();
-    return;
-  }
-  tracks.forEach((track, side) => {
-    c.strokeStyle = teamColor(side);
-    let prev = null,
-      foot = null;
-    // Retained lines already include the recent section; keep only its foot marker.
-    const retained = retain && (footHeat.player === 'all' || +footHeat.player === side);
-    const from = retained ? f : Math.max(start, f - tail);
-    for (let n = from; n <= f; n++) {
-      const row = track.get(n),
-        p = row && projectFoot(row[1], row[2]);
-      if (!p) {
-        prev = null;
-        continue;
-      }
-      if (prev) {
-        // Thin, translucent and fading: it hints at footwork without covering the court.
-        c.globalAlpha = 0.1 + 0.42 * (1 - (f - n) / (tail + 1));
-        c.beginPath();
-        c.moveTo(prev[0], prev[1]);
-        c.lineTo(p[0], p[1]);
-        c.stroke();
-      }
-      prev = p;
-      if (n === f) foot = p;
-    }
-    if (foot) {
-      c.globalAlpha = 0.5;
-      c.beginPath();
-      c.ellipse(foot[0], foot[1], 13, 4.5, 0, 0, 7);
-      c.stroke();
-    }
-  });
+  drawFootHistory(c, f, r);
   c.restore();
 }
 // Anchor above the head from face keypoints, so a raised racket arm does not push the card around.
@@ -248,14 +173,7 @@ function headAnchor(j) {
     Math.min(...head.map((k) => j[k][1])) - torso * 0.22,
   ];
 }
-// Current score of the end this player is on: the number the scoreboard shows for it.
-// In doubles both partners show the same team score.
-function endScore(side, f, r) {
-  const settled = f >= (r.land ? r.land[0] : r.end * fps() - 0.04);
-  const s = score(idx + (settled ? 1 : 0), !settled);
-  return s.swapped ? (side % 2 ? s.a : s.b) : side % 2 ? s.b : s.a;
-}
-// One card per player, following the head: name, score, and launch speed shortly after a hit.
+// Player name and launch speed shortly after a hit.
 function drawCards(c, f, r) {
   if (!pose || mode) return;
   const speeds = active('speedTag');
@@ -266,6 +184,7 @@ function drawCards(c, f, r) {
   c.textAlign = 'left';
   c.textBaseline = 'alphabetic';
   tracks.forEach((track, side) => {
+    if (!visiblePlayer(side)) return;
     const row = track.get(f);
     if (!row) return;
     // Speed is shown only ~1.5 s after the hit, so it is never read as a live value.
@@ -278,27 +197,19 @@ function drawCards(c, f, r) {
     const known = !!shot && typeof shot.launch === 'number',
       fresh = !!shot,
       name = playerLabel(side),
-      value = known ? String(shot.launch) : '',
-      points = showScores() ? String(endScore(slotAt(r, side), f, r)) : '';
+      value = known ? String(shot.launch) : '';
     const fonts = [
       '700 16px Microsoft YaHei, Segoe UI, sans-serif',
       '700 21px Segoe UI, Microsoft YaHei, sans-serif',
       '600 12px Segoe UI, sans-serif',
-      '600 12px Microsoft YaHei, Segoe UI, sans-serif',
     ];
     c.font = fonts[0];
-    const nameW = c.measureText(name).width,
-      pointsW = c.measureText(points).width;
+    const nameW = c.measureText(name).width;
     c.font = fonts[1];
     const valueW = value ? c.measureText(value).width : 0;
     c.font = fonts[2];
     const unitW = known ? c.measureText('km/h').width : 0;
-    c.font = fonts[3];
-    const tagW = c.measureText('分').width;
-    const nameX = 12,
-      sepX = nameX + nameW + 9,
-      pointsX = sepX + 10,
-      valueX = points ? pointsX + pointsW + 2 + tagW + 10 : sepX;
+    const nameX = 12, valueX = nameX + nameW + (value ? 9 : 0);
     const w = valueX + (value ? valueW : 0) + (known ? 4 + unitW : 0) + 10,
       h = 30;
     const [ax, ay] = headAnchor(row[4]);
@@ -306,7 +217,7 @@ function drawCards(c, f, r) {
       y = Math.max(4, ay - h - 9);
     const hits = (b) =>
       x < b[0] + b[2] + 4 && b[0] < x + w + 4 && y < b[1] + b[3] + 3 && b[1] < y + h + 3;
-    // Never sit under the scoreboard or rally badge: slide toward the middle, else below.
+    // Never sit under the rally badge: slide toward the middle, else below.
     for (const b of fixed) {
       if (!hits(b)) continue;
       x = Math.max(4, Math.min(1280 - w - 4, b[0] < 640 ? b[0] + b[2] + 8 : b[0] - w - 8));
@@ -344,15 +255,6 @@ function drawCards(c, f, r) {
     c.fillStyle = '#fff';
     c.fillText(name, x + nameX, y + 21);
     c.shadowBlur = 0;
-    if (points) {
-      c.fillStyle = '#ffffff59';
-      c.fillRect(x + sepX, y + 8, 1, h - 16);
-      c.shadowBlur = 3;
-      c.fillText(points, x + pointsX, y + 21);
-      c.font = fonts[3];
-      c.fillStyle = '#c9d3de';
-      c.fillText('分', x + pointsX + pointsW + 2, y + 20);
-    }
     if (value) {
       c.font = fonts[1];
       c.fillStyle = '#ffe23d';
@@ -367,8 +269,8 @@ function drawCards(c, f, r) {
   });
   c.restore();
 }
-function drawPlayers3D(c, f, p, k, line, r) {
-  if (!pose || !active('figures')) return;
+function drawPlayers3D(c, f, p, k, line) {
+  if (!pose) return;
   c.save();
   c.lineCap = 'round';
   c.lineJoin = 'round';
@@ -384,22 +286,6 @@ function drawPlayers3D(c, f, p, k, line, r) {
     const [, x, y, interpolated, j, b] = row,
       color = teamColor(side);
     const event = nearbySwing(f, side, nframes(8));
-    if (active('paths')) {
-      let prev = null;
-      const tail = nframes(66),
-        step = nframes(2);
-      for (let n = Math.max(Math.ceil(r.start * fps()), f - tail); n <= f; n += step) {
-        const a = track.get(n);
-        if (!a) {
-          prev = null;
-          continue;
-        }
-        const q = a.slice(1, 3);
-        c.globalAlpha = 0.55 * (1 - (f - n) / (tail + 4));
-        if (prev) line([prev, q], color, 1.6);
-        prev = q;
-      }
-    }
     c.globalAlpha = interpolated ? 0.62 : 1;
     const unit = Math.max(1.4, k * 0.085);
     const hip = midpoint(b[11], b[12]),

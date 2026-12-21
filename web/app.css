@@ -26,7 +26,7 @@ body {
 header {
   background: #101721;
   border-bottom: 1px solid var(--line);
-  margin-bottom: 18px;
+  margin-bottom: 12px;
 }
 .wrap {
   max-width: 1760px;
@@ -34,7 +34,7 @@ header {
   margin: auto;
 }
 header .wrap {
-  height: 68px;
+  height: 60px;
 }
 strong {
   font-size: 22px;
@@ -101,6 +101,10 @@ select:hover {
   border-color: #647484;
   background: #2a3949;
 }
+button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
 button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -117,7 +121,7 @@ button:disabled {
   background: #25352a;
 }
 #library {
-  max-width: 230px;
+  max-width: min(36vw, 380px);
 }
 h2 {
   font-size: 16px;
@@ -131,7 +135,8 @@ h2 {
 .side {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
 }
 .scene {
   display: flex;
@@ -153,18 +158,6 @@ h2 {
 .review {
   padding: 14px 16px;
 }
-.review p {
-  margin: 9px 0;
-}
-.decisions button {
-  flex: 1;
-}
-/* Auto-inferred winner: counted, but visibly not a manual decision. */
-.decisions button.auto {
-  outline: 1px dashed var(--lime);
-  outline-offset: -2px;
-  color: var(--lime);
-}
 .options {
   margin-top: 9px;
 }
@@ -180,7 +173,7 @@ h2 {
   display: block;
   width: 100%;
   height: 0;
-  min-height: 175px;
+  min-height: 160px;
   flex: auto;
   cursor: grab;
   touch-action: none;
@@ -193,6 +186,7 @@ h2 {
 #stage {
   position: relative;
   flex: 1;
+  min-width: 0;
   background: black;
   aspect-ratio: 16/9;
   overflow: hidden;
@@ -201,65 +195,95 @@ h2 {
 [hidden] {
   display: none !important;
 }
+/* Step navigation shows progress. The action bar is for the current task only. */
 #steps {
   display: grid;
-  grid-template-columns: repeat(5, minmax(108px, 1fr));
-  gap: 6px;
-  overflow-x: auto;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
   margin-bottom: 16px;
 }
 #steps button {
-  text-align: left;
   display: flex;
-  gap: 10px;
   align-items: center;
-  background: var(--panel);
-  color: var(--muted);
-  padding: 11px 14px;
+  gap: 9px;
+  padding: 10px 12px 13px;
+  font-weight: 600;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #c4cedb;
 }
 #steps button::before {
   content: attr(data-step);
-  font-weight: 600;
   border-radius: 50%;
   background: var(--soft);
-  width: 24px;
-  line-height: 24px;
-  text-align: center;
+  min-width: 24px;
+  font: 600 13px/24px 'Segoe UI', sans-serif;
 }
+#steps small { font-weight: 400; }
+#steps button:hover:not(:disabled) { background: var(--panel); }
 #steps [aria-current='step'] {
-  background: #213328;
   color: var(--lime);
+  box-shadow: inset 0 -3px var(--lime);
 }
 #steps [aria-current='step']::before {
   background: var(--lime);
   color: #14220d;
 }
-#detected {
-  margin: 6vh auto;
-  max-width: 660px;
-  padding: 30px;
+#empty {
+  margin: 10vh auto;
+  width: min(620px, 94%);
+  padding: clamp(22px, 4vw, 48px);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
-#detected p {
-  font-size: 14px;
+#empty small { display: block; margin-top: 18px; }
+#empty button { padding: 12px 22px; font-size: 15px; margin-top: 10px; }
+.introMark {
+  display: inline-block;
+  font: 700 21px/52px 'Segoe UI', sans-serif;
+  width: 52px;
+  color: var(--lime);
+  background: #25352a;
+  border-radius: 50%;
 }
-#flowActions {
-  margin-bottom: 14px;
+h1 { margin: 14px 0 8px; font-size: clamp(21px, 2vw, 27px); }
+#empty p, #fields p { font-size: 14px; }
+.taskHead, .taskButtons, .viewerHead, .toolRow, .taskButtons label {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
-#stepTip {
-  color: var(--muted);
-  font-size: 13px;
-}
-.noScore .list :is(td, th):nth-last-child(-n+2),
-.noScore .decisions, .noScore #reason, .noScore #settings {
-  display: none;
-}
-#workspace:not(.finalStep) .lower {
-  grid-template-columns: 1fr;
-}
-#workspace:not(.finalStep) .summary {
-  display: none;
-}
+.taskHead { justify-content: space-between; margin: 0 0 15px; gap: 12px; }
+.taskCopy h1 { display: inline; font-size: 21px; margin: 0; }
+#selectedCount { color: var(--muted); margin-left: 12px; font-size: 13px; }
+#stepTip { font-size: 14px; margin: 4px 0 0; color: #bbc8d7; }
+.taskButtons label { color: var(--muted); font-size: 13px; }
+.taskButtons select, #fields select { border-color: #38495c; }
+.taskButtons :is(button, select), #courtActions button { min-height: 39px; }
+.taskButtons .lime, #courtActions .lime { padding-inline: 18px; font-size: 14px; }
+#nextStep:not(.lime) { background: transparent; color: #c8d3df; }
+.viewerHead { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.viewerHead button, .toolRow button { padding: 5px 10px; }
+#currentClip { color: var(--muted); font-size: 13px; }
+.actionPanel { padding: 14px 16px; }
+.actionPanel p { margin: 7px 0 0; font-size: 13px; }
+#courtState { font-size: 12px; }
+.done { color: var(--lime); }
+.todo { color: #f0d27a; }
+.toolRow { border-top: 1px solid var(--line); margin-top: 11px; padding-top: 10px; font-size: 13px; }
+.scene .cap, .review .flex, #athletes .cap, .list .cap { flex-wrap: wrap; }
+#athletes, .list { margin-top: 12px; }
+#athletes .cap { padding: 10px 15px; border-bottom: none; }
+#athletes select { max-width: 185px; }
+.maincard, .grid > *, .controls { min-width: 0; }
+#play { background: #dde6ef; color: var(--base); }
+#cancelMark { background: #25352a; color: var(--lime); }
+#cancelMark:not([hidden]) ~ button:not(#full) { display: none; }
+
+.maincard:fullscreen .viewerHead { background: var(--panel); }
+#hint { max-width: 97%; text-align: center; }
 #v,
 #overlay {
   position: absolute;
@@ -271,7 +295,6 @@ h2 {
 #heatTime:not(:empty) {
   display: block;
 }
-#score,
 #badge,
 #heatKey,
 #hint {
@@ -292,59 +315,6 @@ h2 {
   font-size: 12px;
   background: #0a121fc9;
 }
-#score {
-  left: 2.7%;
-  top: 4%;
-  padding: 7px 14px 6px;
-  font-weight: 600;
-  text-align: center;
-}
-#score .line {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-}
-#score .team {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  color: #dfe8f2;
-}
-i {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--a);
-}
-#score .team:last-child i {
-  background: var(--b);
-  border-radius: 1px;
-}
-#score b {
-  font-size: 26px;
-  line-height: 1.1;
-  min-width: 34px;
-  letter-spacing: 0.5px;
-  color: #fff;
-}
-#score em {
-  font-style: normal;
-  font-size: 22px;
-  color: var(--lime);
-  margin: -3px -2px 0;
-}
-#score small {
-  display: block;
-  font-size: 10px;
-  font-weight: 400;
-  color: #d3dde8;
-}
-#score small:empty {
-  display: none;
-}
 #badge {
   right: 2.7%;
   top: 4%;
@@ -357,7 +327,7 @@ i {
   bottom: 5%;
   padding: 8px 18px;
   color: var(--lime);
-  white-space: nowrap;
+  white-space: normal;
 }
 .controls {
   padding: 10px 16px 12px;
@@ -414,9 +384,6 @@ output {
   box-shadow: 0 0 3px #000;
   border-radius: 50%;
 }
-.lower {
-  margin-top: 16px;
-}
 .scroll {
   max-height: 280px;
   overflow: auto;
@@ -453,21 +420,6 @@ tbody tr.active {
   text-align: center;
   padding: 18px 0;
 }
-#metrics:not([hidden]) {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 18px;
-  padding: 18px;
-}
-#metrics b {
-  display: block;
-  font-size: 22px;
-  font-weight: 600;
-}
-#metrics p {
-  grid-column: 1/-1;
-  margin: 0;
-}
 .courtGrid {
   display: grid;
   grid-template-columns: repeat(6, 1fr);
@@ -486,15 +438,16 @@ tbody tr.active {
 #zones {
   padding: 0 16px 10px;
 }
-.courtGrid button:disabled {
+.courtGrid button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+button:disabled {
   opacity: 1;
 }
-#empty {
-  text-align: center;
-  margin: 20vh auto;
-}
 dialog {
-  width: min(440px, 90vw);
+  overflow: auto;
+  width: min(460px, 94vw);
   padding: 26px;
   box-shadow: 0 12px 42px #0006;
 }
@@ -517,6 +470,9 @@ progress {
 #fields input {
   max-width: 55%;
 }
+#fields select { max-width: 100%; }
+#fields > select { width: 100%; }
+#fields .flex { flex-wrap: wrap; }
 #toast {
   position: fixed;
   bottom: 28px;
@@ -536,6 +492,23 @@ progress {
 }
 #stage.editing canvas {
   cursor: crosshair;
+}
+@media (min-width: 891px) and (max-height: 900px) {
+  header .wrap { height: 52px; }
+  header { margin-bottom: 5px; }
+  #steps { margin-bottom: 12px; }
+  #steps button { padding-block: 7px 10px; }
+  .taskHead { margin-bottom: 11px; }
+  .viewerHead, .scene .cap { padding-block: 7px; }
+  .actionPanel, .review { padding: 10px 13px; }
+  #stage { max-height: 57vh; }
+  .maincard:fullscreen #stage { max-height: none; }
+  .side { gap: 9px; }
+  .controls { padding: 7px 12px 10px; }
+}
+@media (max-width: 1200px) {
+  #steps small { display: none; }
+  .taskHead { gap: 10px; }
 }
 @media (max-width: 1080px) {
   .tag,
@@ -577,11 +550,8 @@ progress {
     min-height: 280px;
   }
   #stage {
+    aspect-ratio: 16/9;
     min-height: 0;
-  }
-  #score {
-    transform: scale(0.79);
-    transform-origin: top left;
   }
   .controls {
     padding: 8px;
@@ -589,16 +559,38 @@ progress {
   .bottom {
     padding: 16px;
   }
-  .lower {
-    margin-top: 10px;
-  }
   #hint {
     font-size: 11px;
-  }
-  #score {
-    font-size: 12px;
   }
   .cap small {
     display: none;
   }
 }
+
+@media (max-width: 700px) {
+  .wrap { width: 94%; }
+  header .wrap { gap: 7px; }
+  header svg { width: 27px; height: 27px; }
+  header strong { font-size: 19px; }
+  #library { order: 1; max-width: none; width: 100%; }
+  #steps button { flex-direction: column; font-size: 12px; padding: 6px 0 9px; gap: 4px; }
+  .taskButtons { flex: 1 1 100%; }
+  .taskButtons label, .taskButtons button, .taskButtons > select { flex: 1 1 auto; justify-content: center; }
+  .taskButtons select { max-width: 100%; }
+  .taskCopy h1 { font-size: 19px; }
+  #stepTip { font-size: 13px; }
+  #selectedCount { display: inline-block; margin-left: 6px; }
+  .viewerHead { gap: 5px; padding: 8px; }
+  .viewerHead button { padding: 5px 7px; font-size: 12px; }
+  .viewerHead h2 { display: none; }
+  #hint { width: 94%; padding: 5px; font-size: 12px; bottom: 5px; }
+  .bottom { padding: 4px 0; }
+  #toast { width: 92%; text-align: center; }
+}
+
+#fields { line-height: 1.8; }
+#courtActions[hidden] ~ .toolRow { margin: 0; padding: 0; border: none; }
+#athletes label { display: inline-flex; align-items: center; gap: 8px; }
+#athletes .cap { gap: 12px; }
+#undoPoint, #serviceMark { border-color: #54677d; }
+.zoneEnds { display: flex; justify-content: space-around; color: var(--muted); }

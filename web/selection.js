@@ -1,23 +1,108 @@
 'use strict';
+const MIN_RALLY_LEN = 0.2;
+const clampRally = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+
+// Work from the original timeline until pointer-up. Only checked neighbours are hard stops.
+function editLimits(rows, r, duration) {
+  const i = rows.indexOf(r);
+  let left = i - 1, right = i + 1;
+  while (left >= 0 && !rows[left].selected) left--;
+  while (right < rows.length && !rows[right].selected) right++;
+  return {
+    left, right: right < rows.length ? right : -1,
+    min: rows[left]?.end ?? 0,
+    max: rows[right]?.start ?? duration,
+  };
+}
+
+function proposedRange(r, mode, value, limits) {
+  const { min, max, left, right } = limits;
+  const length = r.end - r.start;
+  let { start, end } = r;
+  let hit = '';
+  if (mode === 'move') {
+    const shift = clampRally(value, min - r.start, max - r.end);
+    start = Math.max(min, r.start + shift);
+    end = Math.min(max, r.end + shift);
+  } else if (mode === 'start') {
+    start = clampRally(value, min, r.end - Math.min(length, MIN_RALLY_LEN));
+  } else {
+    end = clampRally(value, r.start + Math.min(length, MIN_RALLY_LEN), max);
+  }
+  const toLeft = mode === 'move' ? value < 0 : mode === 'start' && value <= min;
+  const toRight = mode === 'move' ? value > 0 : mode === 'end' && value >= max;
+  if (toLeft && start <= min + 1e-6) {
+    start = min;
+    hit = left >= 0 ? `已选回合 #${left + 1} 的终点，不能再提前` : '已到视频开头';
+  }
+  if (toRight && end >= max - 1e-6) {
+    end = max;
+    hit = right >= 0 ? `已选回合 #${right + 1} 的起点，不能再延后` : '已到视频结尾';
+  }
+  return { start, end, hit };
+}
+
+function overlapsRally(row, range) {
+  return row.end > range.start && row.start < range.end;
+}
+
+// Subtract the final interval, not the distance swept by the drag. This also handles
+// dropping a short rally entirely inside a longer unchecked one, leaving two pieces.
+function adjustRallies(rows, r, { start, end }, fps, newUid) {
+  if (Math.abs(start - r.start) < 1e-7 && Math.abs(end - r.end) < 1e-7) return {};
+  const next = [];
+  let affected = 0;
+  for (const other of rows) {
+    if (other === r) continue;
+    if (!overlapsRally(other, { start, end })) {
+      next.push(other);
+      continue;
+    }
+    if (other.selected) return { error: '不能覆盖已选回合' };
+    affected++;
+    // Keep every fragment accepted by workflow.validate_rows (at least 0.1 s).
+    const keepLeft = start - other.start >= 0.099999;
+    const keepRight = other.end - end >= 0.099999;
+    if (keepLeft) {
+      const part = { ...other, end: start, edited: true };
+      if (keepRight) {
+        part.uid = newUid(new Set(rows.map((row) => row.uid)));
+        part.winner = '';
+      }
+      clearOutsideLanding(part, fps);
+      next.push(part);
+    }
+    if (keepRight) {
+      const part = { ...other, start: end, edited: true };
+      clearOutsideLanding(part, fps);
+      next.push(part);
+    }
+  }
+  if (next.length >= 5000) return { error: '调整后超过 5000 个回合，请先合并部分回合' };
+  const edited = { ...r, start, end, edited: true };
+  clearOutsideLanding(edited, fps);
+  next.push(edited);
+  next.sort((a, b) => a.start - b.start);
+  return { rows: next, affected };
+}
+
+function clearOutsideLanding(r, fps) {
+  if (!r.land) return;
+  const at = Array.isArray(r.land) ? Number(r.land[0]) / fps : NaN;
+  if (!Number.isFinite(at) || at < r.start || at > r.end) {
+    r.land = null;
+    r.verified = false;
+  }
+}
+
 // Independent rally selection page. Loaded before app.js; exposes window.selectionUI.
 (() => {
-  const MIN_LEN = 0.2;
   const HISTORY_MAX = 60;
   const UID_RE = /^[A-Za-z0-9_-]{1,64}$/;
   const DUR_FILTERS = [
-    ['all', '全部', () => true],
-    ['lt10', '<10', (d) => d < 10],
-    ['ge10', '10s+', (d) => d >= 10],
-    ['10-15', '10-15', (d) => d >= 10 && d < 15],
-    ['15-20', '15-20', (d) => d >= 15 && d < 20],
-    ['20-30', '20-30', (d) => d >= 20 && d < 30],
+    ['ge15', '15s+', (d) => d >= 15],
+    ['15-30', '15–30s', (d) => d >= 15 && d < 30],
     ['ge30', '30s+', (d) => d >= 30],
-  ];
-  const STATUS_FILTERS = [
-    ['all', '全部'],
-    ['selected', '已选'],
-    ['pending', '待确认'],
-    ['anomaly', '疑似异常'],
   ];
 
   let section = null;
@@ -26,12 +111,10 @@
     id: null,
     visible: false,
     rallies: [],
-    initialSelected: new Map(),
     undo: [],
     currentUid: null,
-    filter: 'ge10',
-    sort: 'orig',
-    status: 'all',
+    filter: 'ge15',
+    adding: false,
     loop: false,
     previewing: false,
     exportOpen: false,
@@ -52,7 +135,6 @@
   const cardMap = new Map();
 
   // ---------- small utilities ----------
-  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
   const round3 = (x) => Math.round(x * 1000) / 1000;
   const errMsg = (e) => (e && e.message ? e.message : String(e || '未知错误'));
   const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -112,7 +194,6 @@
   }
   const findRally = (uid) => state.rallies.find((r) => r.uid === uid) || null;
   const current = () => (state.currentUid ? findRally(state.currentUid) : null);
-  const isPending = (r) => !r.edited && !r.reviewed;
   function anomalyReason(r, i) {
     if (r.anomaly) return typeof r.anomaly === 'string' ? r.anomaly : '标记异常';
     const all = state.rallies;
@@ -131,31 +212,19 @@
       const t = Number(r.land[0]) / fps();
       if (t < s - 0.001 || t > e + 0.001) return '落点时间超出回合';
     }
-    if (!['', '?', 'A', 'B', '-'].includes(r.winner == null ? '' : r.winner))
-      return '得分方无效';
     return '';
   }
   function visibleList() {
-    const matcher = (DUR_FILTERS.find((f) => f[0] === state.filter) || DUR_FILTERS[2])[2];
-    const items = [];
-    state.rallies.forEach((r, i) => {
-      const d = rallyLen(r);
-      if (!matcher(d)) return;
-      if (state.status === 'selected' && !r.selected) return;
-      if (state.status === 'pending' && !isPending(r)) return;
-      if (state.status === 'anomaly' && !anomalyReason(r, i)) return;
-      items.push({ r, i });
-    });
-    if (state.sort === 'asc')
-      items.sort((a, b) => rallyLen(a.r) - rallyLen(b.r) || a.i - b.i);
-    else if (state.sort === 'desc')
-      items.sort((a, b) => rallyLen(b.r) - rallyLen(a.r) || a.i - b.i);
-    return items;
+    return state.rallies.map((r, i) => ({ r, i })).filter(({ r }) => matchesFilter(r));
   }
   function ensureCurrentVisible() {
     const vis = visibleList();
-    if (!vis.some((x) => x.r.uid === state.currentUid))
-      state.currentUid = vis.length ? vis[0].r.uid : null;
+    if (vis.some((x) => x.r.uid === state.currentUid)) return;
+    state.currentUid = vis[0]?.r.uid ?? null;
+    if (state.visible && refs && state.mediaSrc) {
+      pauseAndStop();
+      if (current()) seekTo(clipRange(current())[0], false);
+    }
   }
   function selectedStats() {
     let count = 0,
@@ -172,35 +241,20 @@
     }
     return { count, actual, clip };
   }
-  function statusCounts() {
-    let selected = 0,
-      pending = 0,
-      anomaly = 0;
-    state.rallies.forEach((r, i) => {
-      if (r.selected) selected++;
-      if (isPending(r)) pending++;
-      if (anomalyReason(r, i)) anomaly++;
-    });
-    return { all: state.rallies.length, selected, pending, anomaly };
-  }
   function plainRallies() {
     return state.rallies.map((r) => clone(r));
   }
-  function boundsFor(index, r) {
-    const prev = state.rallies[index - 1];
-    const next = state.rallies[index + 1];
-    return {
-      minStart: prev ? Math.max(0, Number(prev.end) || 0) : 0,
-      maxEnd: next ? Math.min(totalDuration(), Number(next.start) || 0) : totalDuration(),
-    };
-  }
-  function dropLand(r) {
-    if (!r.land) return;
-    const at = Array.isArray(r.land) ? Number(r.land[0]) / fps() : NaN;
-    if (!Number.isFinite(at) || at < r.start - 1e-6 || at > r.end + 1e-6) {
-      r.land = null;
-      r.verified = false;
+  function applyRange(r, range) {
+    const { hit } = range;
+    const result = adjustRallies(state.rallies, r, range, fps(), genUid);
+    if (result.error) return notify(result.error);
+    if (result.rows) {
+      pushHistory();
+      state.rallies = result.rows;
+      persist();
     }
+    const detail = result.affected ? `已调整 ${result.affected} 个未选回合，可撤销` : '';
+    if (hit || detail) notify([hit, detail].filter(Boolean).join('。'));
   }
 
   // ---------- history / saving ----------
@@ -266,23 +320,23 @@
   function persist() {
     editSeq++;
     if (current() && !matchesFilter(current())) state.filter = 'all';
-    if (current()?.edited && state.status === 'pending') state.status = 'all';
     render();
     scheduleSave();
   }
 
   // ---------- DOM construction ----------
   const TEMPLATE = `
-    <div class="sel-head">
-      <div class="sel-heading">
-        <h2>回合筛选</h2>
-        <span class="sel-summary" data-ref="summary"></span>
+    <div class="sel-head taskHead">
+      <div class="taskCopy">
+        <h1>选择要保留的回合</h1><button class="sel-summary" data-ref="summary" data-act="selected" title="仅查看已选回合"></button>
+        <p data-ref="direction"></p>
       </div>
-      <div class="sel-space"></div>
-      <span class="sel-save" data-ref="saveStatus">已保存</span>
-      <button type="button" class="sel-btn" data-act="retry" hidden>重试保存</button>
-      <button type="button" class="sel-btn" data-act="export">导出已选</button>
-      <button type="button" class="sel-btn lime" data-act="confirm">确认选择，进入球路分析 →</button>
+      <div class="taskButtons">
+        <span class="sel-save" role="status" data-ref="saveStatus">已保存</span>
+        <button type="button" class="sel-btn" data-act="retry" hidden>重试保存</button>
+        <button type="button" class="sel-btn" data-act="export">导出纯净视频</button>
+        <button type="button" class="sel-btn lime" data-act="confirm">确认并进入球路分析 →</button>
+      </div>
     </div>
     <div class="sel-exportbar" data-ref="exportBar" hidden>
       <span data-ref="exportText"></span>
@@ -292,27 +346,24 @@
     </div>
     <div class="sel-body">
       <div class="sel-player">
+        <div class="sel-sortrow"><h2>片段预览</h2><div class="sel-space"></div><small data-ref="media"></small></div>
         <div class="sel-stage">
           <video class="sel-video" data-ref="video" playsinline preload="metadata"></video>
           <span class="sel-stage-badge" data-ref="badge"></span>
         </div>
         <div class="sel-transport">
           <button type="button" class="sel-btn" data-act="prev" title="上一回合 ↑">❮</button>
-          <button type="button" class="sel-btn" data-act="frame-" title="上一帧 ←">◂</button>
-          <button type="button" class="sel-btn lime" data-act="play" title="播放 / 暂停 空格">▶</button>
-          <button type="button" class="sel-btn" data-act="frame+" title="下一帧 →">▸</button>
+          <button type="button" class="sel-btn" data-act="play" title="播放 / 暂停 空格">▶</button>
           <button type="button" class="sel-btn" data-act="next" title="下一回合 ↓">❯</button>
           <span class="sel-time" data-ref="time">00:00.00 / 00:00.00</span>
           <div class="sel-space"></div>
-          <select data-ref="speed" aria-label="播放倍速" title="播放倍速">
-            <option value="0.25">0.25×</option>
-            <option value="0.5">0.5×</option>
-            <option value="1" selected>1.0×</option>
-            <option value="1.5">1.5×</option>
-            <option value="2">2.0×</option>
-          </select>
+          <button class="sel-btn" data-act="slow" aria-pressed="false">慢放</button>
+          <button class="sel-btn" data-act="fullscreen">全屏</button>
           <button type="button" class="sel-btn" data-act="loop" title="回合循环 r">循环</button>
-          <button type="button" class="sel-btn" data-act="preview" title="按顺序连续播放已选回合">连续预览已选</button>
+          <button type="button" class="sel-btn sel-jump" data-act="list">选回合 ↓</button>
+          <button type="button" class="sel-btn" data-act="preview" title="按顺序连续播放已选回合">连播已选</button>
+        </div>
+        <div class="sel-sortrow sel-trim-head"><h2>调整起止</h2><small>拖动两端调整时长，中间平移；覆盖未选片段会自动裁剪</small><div class="sel-space"></div>
         </div>
         <div class="sel-tl">
           <div class="sel-track" data-ref="track">
@@ -326,61 +377,37 @@
             <div class="sel-playhead" data-ref="playhead"></div>
           </div>
           <div class="sel-tlmeta">
-            <label><input type="checkbox" data-ref="overview">原片全轴</label>
+            <div class="sel-boundary">起点
+              <button data-nudge="start-" title="起点提前 0.1 秒">−</button><output data-ref="start"></output><button data-nudge="start+" title="起点延后 0.1 秒">＋</button>
+            </div>
+            <div class="sel-boundary">终点
+              <button data-nudge="end-" title="终点提前 0.1 秒">−</button><output data-ref="end"></output><button data-nudge="end+" title="终点延后 0.1 秒">＋</button>
+            </div>
             <span data-ref="curInfo"></span>
-            <span data-ref="rangeInfo"></span>
           </div>
         </div>
-        <div class="sel-edit">
-          <div class="sel-editgroup">
-            <span class="sel-label">设起止</span>
-            <button type="button" class="sel-btn" data-act="setStart" title="将当前位置设为起点 i">起点 = 当前 [i]</button>
-            <button type="button" class="sel-btn" data-act="setEnd" title="将当前位置设为终点 o">终点 = 当前 [o]</button>
-          </div>
-          <div class="sel-editgroup">
-            <select data-adjust aria-label="微调幅度"><option value="0.1">0.1 秒</option><option value="0.5">0.5 秒</option><option value="1">1 秒</option></select>
-            <button type="button" class="sel-btn" data-nudge="start-" title="起点提前">起 −</button>
-            <button type="button" class="sel-btn" data-nudge="start+" title="起点延后">起 +</button>
-            <button type="button" class="sel-btn" data-nudge="end-" title="终点提前">终 −</button>
-            <button type="button" class="sel-btn" data-nudge="end+" title="终点延后">终 +</button>
-          </div>
-          <div class="sel-editgroup">
-            <button type="button" class="sel-btn" data-nudge="move-">整体前移</button>
-            <button type="button" class="sel-btn" data-nudge="move+">整体后移</button>
-            <button type="button" class="sel-btn" data-act="split" title="在当前位置拆分当前回合">拆分</button>
-            <button type="button" class="sel-btn" data-act="merge" title="合并下一段到当前回合">合并下段</button>
-            <button type="button" class="sel-btn" data-act="add" title="在当前位置的间隙手动新增回合">手动新增</button>
+        <div class="sel-editgroup">
+            <button type="button" class="sel-btn" data-act="split">在此拆分</button>
+            <button type="button" class="sel-btn" data-act="merge" title="合并时间上相邻的下一段">合并下段</button>
+            <button type="button" class="sel-btn" data-act="add" title="在回合间隙手动新增">新增回合</button>
             <button type="button" class="sel-btn" data-act="undo" title="撤销 Ctrl+Z">撤销</button>
           </div>
-        </div>
-        <div class="sel-keys">
-          快捷键：i 设起点 · o 设终点 · s 勾选 · r 循环 · 空格 播放/暂停 · ← → 逐帧 · ↑ ↓ 切换回合 · Ctrl+Z 撤销
-        </div>
       </div>
       <div class="sel-side">
         <div class="sel-filters">
-          <div class="sel-chips" data-ref="durChips"></div>
-          <div class="sel-chips" data-ref="statusChips"></div>
           <div class="sel-sortrow">
-            <select data-ref="sort" aria-label="按时长排序">
-              <option value="orig">原始顺序</option>
-              <option value="asc">时长从短到长</option>
-              <option value="desc">时长从长到短</option>
-            </select>
-            <div class="sel-space"></div>
-            <small data-ref="visibleCount"></small>
+            <h2>回合列表</h2><small data-ref="visibleCount"></small><div class="sel-space"></div>
+            <button class="sel-btn" data-act="resetFilters" title="找回不足 15 秒的回合">查看全部回合</button>
           </div>
+          <div class="sel-chips" data-ref="durChips"></div>
         </div>
         <div class="sel-batch">
-          <button type="button" class="sel-btn" data-act="selectAll" title="勾选当前列表中的全部回合">全选</button>
-          <button type="button" class="sel-btn" data-act="invert" title="反选当前列表中的回合">反选</button>
-          <button type="button" class="sel-btn" data-act="clear" title="清空全部勾选">清空</button>
-          <button type="button" class="sel-btn" data-act="restore" title="恢复为进入时的勾选">恢复</button>
+          <label><input type="checkbox" data-ref="groupCheck"> 全选本组</label>
           <div class="sel-space"></div>
           <small data-ref="batchInfo"></small>
         </div>
         <div class="sel-cards" data-ref="cards" aria-label="回合卡片列表"></div>
-        <div class="sel-empty" data-ref="empty" hidden>当前筛选条件下没有回合</div>
+        <div class="sel-empty" data-ref="empty" hidden>没有匹配的回合，可点「查看全部回合」手动选择。</div>
       </div>
     </div>`;
 
@@ -396,24 +423,23 @@
     });
     refs = {
       summary: q('summary'),
+      direction: q('direction'),
+      media: q('media'),
       saveStatus: q('saveStatus'),
       exportBar: q('exportBar'),
       exportText: q('exportText'),
       video: q('video'),
       badge: q('badge'),
       time: q('time'),
-      speed: q('speed'),
+      groupCheck: q('groupCheck'),
       track: q('track'),
-      overview: q('overview'),
       bands: q('bands'),
       pad: q('pad'),
       range: q('range'),
       playhead: q('playhead'),
       curInfo: q('curInfo'),
-      rangeInfo: q('rangeInfo'),
+      start: q('start'), end: q('end'),
       durChips: q('durChips'),
-      statusChips: q('statusChips'),
-      sort: q('sort'),
       visibleCount: q('visibleCount'),
       cards: q('cards'),
       batchInfo: q('batchInfo'),
@@ -421,7 +447,6 @@
       act,
       _lastTimeText: '',
     };
-    refs.overview.onchange = renderTimeline;
     state.speed = 1;
     cardMap.clear();
     thumbObserver = null;
@@ -457,13 +482,11 @@
     refs.durChips.replaceChildren(
       ...DUR_FILTERS.map(([key, label]) => mk('dur', key, label)),
     );
-    refs.statusChips.replaceChildren(
-      ...STATUS_FILTERS.map(([key, label]) => mk('status', key, label)),
-    );
   }
 
   function bindStaticEvents() {
     const v = refs.video;
+    v.addEventListener('click', togglePlay);
     v.addEventListener('play', () => renderTransport());
     v.addEventListener('pause', () => renderTransport());
     v.addEventListener('ended', onEnded);
@@ -478,38 +501,22 @@
         const t = state.pendingSeek;
         state.pendingSeek = null;
         try {
-          v.currentTime = clamp(t, 0, totalDuration());
+          v.currentTime = clampRally(t, 0, totalDuration());
         } catch (e) {}
       }
       updatePlayheadUi(v.currentTime || 0);
       renderTransport();
     });
     section.addEventListener('click', onSectionClick);
-    refs.sort.addEventListener('change', () => {
-      state.sort = refs.sort.value;
-      pauseAndStop();
-      ensureCurrentVisible();
-      refs.cards.scrollTop = 0;
-      render();
-    });    refs.speed.addEventListener('change', () => {
-      const rate = Number(refs.speed.value) || 1;
-      state.speed = rate;
-      try {
-        refs.video.playbackRate = rate;
-      } catch (e) {}
-    });
+    refs.groupCheck.onchange = () => batchSelect(refs.groupCheck.checked);
     refs.track.addEventListener('pointerdown', onTrackPointerDown);
   }
 
   function onSectionClick(e) {
     const target = e.target;
     if (!target || !target.closest) return;
-    const chip = target.closest('[data-dur],[data-status]');
-    if (chip && section.contains(chip)) {
-      if (chip.dataset.dur !== undefined) setDurationFilter(chip.dataset.dur);
-      else setStatusFilter(chip.dataset.status);
-      return;
-    }
+    const chip = target.closest('[data-dur]');
+    if (chip) return setDurationFilter(chip.dataset.dur);
     const nudgeBtn = target.closest('[data-nudge]');
     if (nudgeBtn && section.contains(nudgeBtn)) {
       nudge(nudgeBtn.dataset.nudge);
@@ -527,11 +534,13 @@
       case 'next':
         moveSelection(1);
         break;
-      case 'frame-':
-        stepFrame(-1);
+      case 'slow':
+        state.speed = state.speed === 0.5 ? 1 : 0.5;
+        refs.video.playbackRate = state.speed;
+        renderTransport();
         break;
-      case 'frame+':
-        stepFrame(1);
+      case 'fullscreen':
+        toggleFullscreen(section.querySelector('.sel-player'));
         break;
       case 'play':
         togglePlay();
@@ -539,14 +548,11 @@
       case 'loop':
         toggleLoop();
         break;
+      case 'list':
+        section.querySelector('.sel-side').scrollIntoView({ block: 'start' });
+        break;
       case 'preview':
         togglePreview();
-        break;
-      case 'setStart':
-        setBoundary('start');
-        break;
-      case 'setEnd':
-        setBoundary('end');
         break;
       case 'split':
         splitRally();
@@ -560,17 +566,11 @@
       case 'undo':
         undo();
         break;
-      case 'selectAll':
-        batchSelect('all');
+      case 'selected':
+        setDurationFilter(state.filter === 'selected' ? 'ge15' : 'selected');
         break;
-      case 'invert':
-        batchSelect('invert');
-        break;
-      case 'clear':
-        batchSelect('clear');
-        break;
-      case 'restore':
-        batchSelect('restore');
+      case 'resetFilters':
+        setDurationFilter('all');
         break;
       case 'confirm':
         doConfirm();
@@ -604,15 +604,11 @@
 
   function renderHead() {
     if (!refs) return;
-    const sc = statusCounts();
     const st = selectedStats();
-    const pad = padding();
-    refs.summary.textContent =
-      `共 ${sc.all} 回合 · 已选 ${st.count} 回合 · ` +
-      (pad
-        ? `已选时长 ${st.clip.toFixed(1)} s（含前后各 ${pad} s 余量；对抗 ${st.actual.toFixed(1)} s）`
-        : `已选时长 ${st.actual.toFixed(1)} s`) +
-      ` · 待确认 ${sc.pending} · 疑似异常 ${sc.anomaly}`;
+    refs.summary.textContent = `${state.filter === 'selected' ? '仅看已选' : '已选'} ${st.count} / ${state.rallies.length} 段 · 对抗 ${st.actual.toFixed(1)} 秒`;
+    refs.direction.textContent = !st.count ? '勾选至少一个回合才能继续。没有长回合？选择「查看全部回合」查看短片段。' :
+      state.rallies.some((r) => r.fallback) ? '未能可靠识别回合，请先拆分原片，再勾选需要的片段。' :
+      `点击卡片预览，勾选要保留的回合。筛选不改变勾选结果，预计导出 ${st.clip.toFixed(1)} 秒。`;
     let cls = 'ok';
     let text = '已保存';
     if (saveError) {
@@ -631,17 +627,12 @@
     if (refs.act.exportGo) refs.act.exportGo.disabled = state.busy;
     if (refs.exportBar) refs.exportBar.hidden = !state.exportOpen;
     if (state.exportOpen && refs.exportText) {
-      refs.exportText.textContent =
-        `确认导出已选 ${st.count} 个回合？对抗时长 ${st.actual.toFixed(1)} s，` +
-        (pad
-          ? `含前后各 ${pad} s 剪辑余量共 ${st.clip.toFixed(1)} s。`
-          : `无剪辑余量，共 ${st.clip.toFixed(1)} s。`);
+      refs.exportText.textContent = `导出 ${st.count} 个回合 · ${st.clip.toFixed(1)} 秒 · ${exportSize()}，不叠加分析内容。`;
     }
   }
 
   function renderChips() {
     if (!refs) return;
-    const sc = statusCounts();
     refs.durChips.querySelectorAll('[data-dur]').forEach((b) => {
       const f = DUR_FILTERS.find((x) => x[0] === b.dataset.dur);
       const on = state.filter === b.dataset.dur;
@@ -650,32 +641,23 @@
       if (f) {
         let n = 0;
         for (const r of state.rallies) if (f[2](rallyLen(r))) n++;
-        b.textContent = `${f[1]}${['all', 'ge10', 'ge30'].includes(f[0]) ? '' : 's'} · ${n}`;
-        b.title = `${f[1]}：${n} 个回合${b.dataset.dur === 'ge10' ? '（默认）' : ''}`;
+        b.textContent = `${f[1]} · ${n}`;
+        b.title = `${f[1]}：${n} 个回合${b.dataset.dur === 'ge15' ? '（默认）' : ''}`;
       }
     });
-    refs.statusChips.querySelectorAll('[data-status]').forEach((b) => {
-      const k = b.dataset.status;
-      const on = state.status === k;
-      b.classList.toggle('sel-on', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      const n =
-        k === 'all'
-          ? sc.all
-          : k === 'selected'
-            ? sc.selected
-            : k === 'pending'
-              ? sc.pending
-              : sc.anomaly;
-      b.title = `${b.textContent}：${n} 个回合`;
-    });
-    refs.sort.value = state.sort;
+    refs.summary.setAttribute('aria-pressed', state.filter === 'selected');
+    refs.summary.title = state.filter === 'selected' ? '返回 15s+' : '仅查看已选回合';
+    refs.act.resetFilters.classList.toggle('sel-on', state.filter === 'all');
   }
 
   function makeCard(uid) {
     const el = document.createElement('article');
     el.className = 'sel-card';
     el.dataset.uid = uid;
+    el.tabIndex = 0;
+    el.onkeydown = (e) => {
+      if (e.target === el && e.key === 'Enter') el.click();
+    };
     el.innerHTML =
       '<label class="sel-check" title="勾选回合"><input type="checkbox" aria-label="勾选回合"></label>' +
       '<div class="sel-thumb" data-uid=""><img alt="" decoding="async"></div>' +
@@ -708,6 +690,7 @@
     el.addEventListener('click', (e) => {
       if (e.target.closest && e.target.closest('.sel-check')) return;
       selectCard(uid, { seek: true, scroll: false });
+      if (matchMedia('(max-width: 890px)').matches) refs.video.scrollIntoView({ block: 'start' });
     });
     return c;
   }
@@ -719,7 +702,7 @@
     if (r.land && Array.isArray(r.land) && Number.isFinite(Number(r.land[0]))) n = Number(r.land[0]);
     if (!Number.isFinite(n)) n = Math.round((((Number(r.start) || 0) + (Number(r.end) || 0)) / 2) * f);
     n = Math.round(n);
-    return clamp(Number.isFinite(n) ? n : 0, 0, max);
+    return clampRally(Number.isFinite(n) ? n : 0, 0, max);
   }
 
   function requestThumb(c) {
@@ -757,19 +740,17 @@
   function updateCard(c, r, i) {
     const selected = !!r.selected;
     const reason = anomalyReason(r, i);
-    const pending = isPending(r);
     c.el.classList.toggle('sel-selected', selected);
     c.el.classList.toggle('active', r.uid === state.currentUid);
-    c.el.classList.toggle('pending', pending);
     c.el.classList.toggle('anomaly', !!reason);
     c.chk.checked = selected;
     c.chk.setAttribute('aria-label', `勾选回合 ${i + 1}`);
-    c.num.textContent = `#${String(i + 1).padStart(2, '0')}`;
+    c.num.textContent = `回合 ${String(i + 1).padStart(2, '0')}`;
+    c.el.setAttribute('aria-current', String(r.uid === state.currentUid));
     c.dur.textContent = `${rallyLen(r).toFixed(1)} s`;
     c.times.textContent = `${clock(r.start)} – ${clock(r.end)}`;
     const badges = [];
-    if (selected) badges.push(['已选', 'sel-badge selected']);
-    if (pending) badges.push(['待确认', 'sel-badge pending']);
+    if (r.uid === state.currentUid) badges.push(['预览中', 'sel-badge selected']);
     if (reason) badges.push(['疑似异常', 'sel-badge anomaly', reason]);
     if (r.edited) badges.push(['已修改', 'sel-badge edited']);
     c.badges.replaceChildren(
@@ -807,9 +788,13 @@
       else cursor = cursor.nextSibling;
     }
     refs.empty.hidden = list.length > 0;
+    refs.cards.hidden = !list.length;
     refs.visibleCount.textContent = `显示 ${list.length} / ${state.rallies.length}`;
-    const selected = state.rallies.reduce((n, r) => n + (r.selected ? 1 : 0), 0);
-    refs.batchInfo.textContent = `已选 ${selected} 个`;
+    const selected = list.filter(({ r }) => r.selected).length;
+    refs.groupCheck.checked = !!list.length && selected === list.length;
+    refs.groupCheck.indeterminate = selected > 0 && selected < list.length;
+    refs.groupCheck.disabled = !list.length;
+    refs.batchInfo.textContent = `本组已选 ${selected} / ${list.length}`;
   }
 
   function pctValue(sec, dur) {
@@ -822,13 +807,19 @@
   function renderTimeline() {
     if (!refs) return;
     const active = current();
-    const zoom = active && !refs.overview.checked;
+    const zoom = active && !state.adding;
     const dur = zoom ? Math.min(totalDuration(), rallyLen(active) + 10) : totalDuration();
-    windowStart = zoom ? clamp(active.start - 5, 0, totalDuration() - dur) : 0;
+    windowStart = zoom ? clampRally(active.start - 5, 0, totalDuration() - dur) : 0;
     windowLength = dur;
+    drawBands();
+    updateRangeDom();
+  }
+  function drawBands() {
+    const dur = windowLength;
     const nodes = state.rallies.filter((r) => r.end > windowStart && r.start < windowStart + dur).map((r) => {
       const b = document.createElement('span');
-      b.className = 'sel-band' + (r.uid === state.currentUid ? ' active' : '');
+      b.className = 'sel-band' + (r.uid === state.currentUid ? ' active' : r.selected ? ' protected' : '');
+      b.hidden = !!state.drag?.preview && r.uid === state.currentUid;
       const start = Math.max(windowStart, r.start);
       b.style.left = pctValue(start - windowStart, dur);
       const w = Math.min(r.end, windowStart + dur) - start;
@@ -836,42 +827,35 @@
       return b;
     });
     refs.bands.replaceChildren(...nodes);
-    updateRangeDom();
   }
 
   function updateRangeDom() {
     if (!refs) return;
-    const r = current();
+    const preview = state.drag?.preview;
+    const r = preview || current();
     const dur = windowLength;
-    if (!r) {
+    if (!r || state.adding) {
       refs.range.hidden = true;
       refs.pad.hidden = true;
-      refs.curInfo.textContent = '没有可编辑的回合';
-      refs.rangeInfo.textContent = '';
+      refs.curInfo.textContent = state.adding ? '点击完整时间轴上的空白处新增回合' : '没有可编辑的回合';
+      refs.start.textContent = refs.end.textContent = '—';
       refs.badge.textContent = '';
       return;
     }
-    const idx = state.rallies.indexOf(r);
-    const reason = anomalyReason(r, idx);
-    const [cs, ce] = clipRange(r);
+    const idx = state.rallies.indexOf(current());
+    const reason = preview ? preview.hit : anomalyReason(r, idx);
+    const [cs, ce] = preview ? [r.start, r.end] : clipRange(r);
     refs.range.hidden = false;
     refs.range.style.left = pctValue(r.start - windowStart, dur);
     refs.range.style.right = pctValue(Math.max(0, windowStart + dur - r.end), dur);
     const pad = padding();
-    refs.pad.hidden = !(pad > 0);
+    refs.pad.hidden = !!preview || !(pad > 0);
     refs.pad.style.left = pctValue(cs - windowStart, dur);
     refs.pad.style.width = pctValue(Math.max(0, ce - cs), dur);
-    const tags = [];
-    if (r.selected) tags.push('已选');
-    if (isPending(r)) tags.push('待确认');
-    if (reason) tags.push('疑似异常：' + reason);
-    if (r.edited) tags.push('已修改');
-    refs.curInfo.textContent =
-      `回合 ${idx + 1} / ${state.rallies.length} · ${rallyLen(r).toFixed(2)} s` +
-      (tags.length ? ' · ' + tags.join(' · ') : '');
-    refs.rangeInfo.textContent =
-      `起点 ${clock(r.start)} · 终点 ${clock(r.end)}` +
-      (pad > 0 ? ` · 预览 ${clock(cs)}–${clock(ce)}（含 ${pad} s 余量）` : '');
+    refs.start.textContent = clock(r.start);
+    refs.end.textContent = clock(r.end);
+    const overlap = preview && state.rallies.some((row, i) => i !== idx && overlapsRally(row, preview));
+    refs.curInfo.textContent = reason || (overlap ? '松开将裁剪覆盖的未选回合' : `时长 ${rallyLen(r).toFixed(2)} 秒`);
     refs.badge.textContent = `回合 ${String(idx + 1).padStart(2, '0')}`;
   }
 
@@ -891,10 +875,10 @@
     if (refs.act.preview) {
       refs.act.preview.classList.toggle('sel-on', state.previewing);
       refs.act.preview.setAttribute('aria-pressed', state.previewing ? 'true' : 'false');
-      refs.act.preview.textContent = state.previewing ? '停止连续预览' : '连续预览已选';
+      refs.act.preview.textContent = state.previewing ? '停止连续预览' : '连播已选';
     }
-    const rate = v.playbackRate || state.speed || 1;
-    if (refs.speed && refs.speed.value !== String(rate)) refs.speed.value = String(rate);
+    refs.act.slow.classList.toggle('sel-on', state.speed === 0.5);
+    refs.act.slow.setAttribute('aria-pressed', state.speed === 0.5);
   }
 
   function setDisabled(el, disabled) {
@@ -906,15 +890,13 @@
     const r = current();
     const idx = r ? state.rallies.indexOf(r) : -1;
     const vis = visibleList();
-    const has = !!r;
-    setDisabled(refs.act.setStart, !has);
-    setDisabled(refs.act.setEnd, !has);
+    const has = !!r && !state.adding;
+    refs.act.preview.disabled = state.adding || !state.rallies.some((r) => r.selected);
+    refs.act.add.textContent = state.adding ? '取消新增' : '新增回合';
     setDisabled(refs.act.split, !has);
     setDisabled(refs.act.merge, !has || idx >= state.rallies.length - 1);
     setDisabled(refs.act.loop, !has);
     setDisabled(refs.act.play, !has);
-    setDisabled(refs.act['frame-'], !has);
-    setDisabled(refs.act['frame+'], !has);
     setDisabled(refs.act.prev, !vis.length);
     setDisabled(refs.act.next, !vis.length);
     setDisabled(refs.act.undo, !state.undo.length);
@@ -955,6 +937,7 @@
     if (!state.visible || !refs) return;
     const v = refs.video;
     const r = current();
+    if (state.drag?.preview) panDrag(state.drag);
     updatePlayheadUi(v.currentTime || 0);
     if (!r || v.paused || v.seeking || state.drag) return;
     if (performance.now() < state.guardUntil) return;
@@ -1016,7 +999,7 @@
     const v = refs && refs.video;
     if (!v) return;
     const dur = totalDuration();
-    t = clamp(Number(t) || 0, 0, dur);
+    t = clampRally(Number(t) || 0, 0, dur);
     state.pendingSeek = null;
     if (v.readyState >= 1) {
       try {
@@ -1112,6 +1095,7 @@
       stopPreview();
       v.pause();
     }
+    state.adding = false;
     state.currentUid = uid;
     if (opts.seek !== false) {
       const [cs] = clipRange(r);
@@ -1131,7 +1115,7 @@
     if (!vis.length) return;
     let pos = vis.findIndex((x) => x.r.uid === state.currentUid);
     if (pos < 0) pos = delta > 0 ? 0 : vis.length - 1;
-    else pos = clamp(pos + delta, 0, vis.length - 1);
+    else pos = clampRally(pos + delta, 0, vis.length - 1);
     selectCard(vis[pos].r.uid, { seek: true, scroll: true });
   }
   function stepFrame(delta) {
@@ -1144,76 +1128,29 @@
   }
 
   // ---------- editing ----------
-  function setBoundary(which) {
+  function setBoundary(which, time = refs.video.currentTime) {
     const r = current();
-    if (!r || !refs) return;
+    if (!r || !Number.isFinite(time)) return;
     pauseAndStop();
-    const t = Number(refs.video.currentTime);
-    if (!Number.isFinite(t)) return;
-    const idx = state.rallies.indexOf(r);
-    const { minStart, maxEnd } = boundsFor(idx, r);
-    let ns = r.start,
-      ne = r.end;
-    if (which === 'start') {
-      if (t < minStart - 1e-6)
-        return notify(`起点不能早于上一回合结束（${clock(minStart)}）`);
-      if (t > r.end - MIN_LEN + 1e-6)
-        return notify(`起点需早于终点至少 ${MIN_LEN} 秒`);
-      ns = Math.max(minStart, round3(t));
-      if (ns >= r.end - 1e-6) return notify('起点需早于终点');
-    } else {
-      if (t < r.start + MIN_LEN - 1e-6)
-        return notify(`终点需晚于起点至少 ${MIN_LEN} 秒`);
-      if (t > maxEnd + 1e-6)
-        return notify(`终点不能晚于下一回合开始（${clock(maxEnd)}）`);
-      ne = Math.min(maxEnd, round3(t));
-      if (ne <= r.start + 1e-6) return notify('终点需晚于起点');
-    }
-    if (ns === r.start && ne === r.end) {
-      notify(which === 'start' ? '起点已位于当前位置' : '终点已位于当前位置');
-      return;
-    }
-    pushHistory();
-    r.start = ns;
-    r.end = ne;
-    dropLand(r);
-    r.edited = true;
-    persist();
+    if (which === 'start' ? time > r.end - MIN_RALLY_LEN + 1e-6 : time < r.start + MIN_RALLY_LEN - 1e-6)
+      return notify(`回合至少需要 ${MIN_RALLY_LEN} 秒`);
+    const range = proposedRange(r, which, time, editLimits(state.rallies, r, totalDuration()));
+    applyRange(r, range);
+    seekTo(current()[which], false);
   }
   function nudge(code) {
     const r = current();
     if (!r) return;
-    pauseAndStop();
-    const delta = (code.endsWith('+') ? 1 : -1) * Number(section.querySelector('[data-adjust]').value);
-    const what = code.startsWith('start') ? 'start' : 'end';
-    const idx = state.rallies.indexOf(r);
-    const { minStart, maxEnd } = boundsFor(idx, r);
-    let ns = r.start,
-      ne = r.end;
-    if (code.startsWith('move')) {
-      const shift = clamp(delta, minStart - r.start, maxEnd - r.end);
-      ns += shift;
-      ne += shift;
-    } else if (what === 'start') ns = clamp(round3(r.start + delta), minStart, r.end - MIN_LEN);
-    else ne = clamp(round3(r.end + delta), r.start + MIN_LEN, maxEnd);
-    if (ns === r.start && ne === r.end) return;
-    if (ne - ns < 0.1 - 1e-6) return;
-    if (ns < minStart - 1e-6 || ne > maxEnd + 1e-6) return;
-    pushHistory();
-    r.start = ns;
-    r.end = ne;
-    dropLand(r);
-    r.edited = true;
-    seekTo(code.startsWith('end') ? ne : ns, false);
-    persist();
+    const which = code.startsWith('start') ? 'start' : 'end';
+    setBoundary(which, r[which] + (code.endsWith('+') ? 0.1 : -0.1));
   }
   function splitRally() {
     const r = current();
     if (!r) return;
     pauseAndStop();
     const t = round3(Number(refs.video.currentTime));
-    if (!(t - r.start >= MIN_LEN - 1e-6 && r.end - t >= MIN_LEN - 1e-6))
-      return notify(`请在回合内选择拆分位置（两侧至少 ${MIN_LEN} 秒）`);
+    if (!(t - r.start >= MIN_RALLY_LEN - 1e-6 && r.end - t >= MIN_RALLY_LEN - 1e-6))
+      return notify(`请在回合内选择拆分位置（两侧至少 ${MIN_RALLY_LEN} 秒）`);
     const idx = state.rallies.indexOf(r);
     const used = new Set(state.rallies.map((x) => x.uid));
     pushHistory();
@@ -1231,11 +1168,10 @@
       r.land = null;
       r.verified = false;
     }
-    dropLand(r);
-    dropLand(second);
+    clearOutsideLanding(r, fps());
+    clearOutsideLanding(second, fps());
     r.fallback = second.fallback = false;
     state.rallies.splice(idx + 1, 0, second);
-    if (state.status === 'pending' || state.status === 'anomaly') state.status = 'all';
     if (!matchesFilter(r) || !matchesFilter(second)) state.filter = 'all';
     editSeq++;
     ensureCurrentVisible();
@@ -1264,8 +1200,7 @@
       verified: !!next.verified,
     });
     state.rallies.splice(idx, 2, merged);
-    dropLand(merged);
-    if (state.status === 'pending' || state.status === 'anomaly') state.status = 'all';
+    clearOutsideLanding(merged, fps());
     if (!matchesFilter(merged)) state.filter = 'all';
     editSeq++;
     ensureCurrentVisible();
@@ -1274,9 +1209,10 @@
   }
   function addRally() {
     pauseAndStop();
-    const t = refs && refs.video && Number.isFinite(refs.video.currentTime)
-      ? refs.video.currentTime
-      : 0;
+    state.adding = !state.adding;
+    render();
+  }
+  function addAt(t) {
     const dur = totalDuration();
     for (const r of state.rallies) {
       if (t > Number(r.start) + 1e-6 && t < Number(r.end) - 1e-6)
@@ -1288,14 +1224,14 @@
     const next = state.rallies[insertAt];
     const gapStart = prev ? Math.max(Number(prev.end) || 0, 0) : 0;
     const gapEnd = next ? Math.min(Number(next.start) || 0, dur) : dur;
-    const start = clamp(round3(t), gapStart, Math.max(gapStart, gapEnd - MIN_LEN));
+    const start = clampRally(round3(t), gapStart, Math.max(gapStart, gapEnd - MIN_RALLY_LEN));
     const end = Math.min(gapEnd, round3(start + 5));
-    if (!(end - start >= MIN_LEN - 1e-6)) {
-      if (gapEnd - gapStart >= MIN_LEN) {
+    if (!(end - start >= MIN_RALLY_LEN - 1e-6)) {
+      if (gapEnd - gapStart >= MIN_RALLY_LEN) {
         // Playhead is too close to the gap edge; use the gap start.
-        const s2 = round3(gapStart);
+        const s2 = gapStart;
         const e2 = Math.min(gapEnd, round3(s2 + 5));
-        if (e2 - s2 >= MIN_LEN - 1e-6) return insertNew(s2, e2, insertAt);
+        if (e2 - s2 >= MIN_RALLY_LEN - 1e-6) return insertNew(s2, e2, insertAt);
       }
       return notify('此处没有足够间隙新增回合');
     }
@@ -1316,8 +1252,8 @@
     };
     state.rallies.splice(insertAt, 0, r);
     if (!matchesFilter(r)) state.filter = 'all';
-    if (state.status !== 'all' && state.status !== 'selected')
-      state.status = 'all';
+    state.adding = false;
+    seekTo(start, false);
     state.currentUid = r.uid;
     editSeq++;
     render();
@@ -1325,10 +1261,12 @@
     notify('已手动新增回合');
   }
   function matchesFilter(r) {
-    const f = DUR_FILTERS.find((x) => x[0] === state.filter) || DUR_FILTERS[2];
-    return f[2](rallyLen(r));
+    if (state.filter === 'all') return true;
+    if (state.filter === 'selected') return r.selected;
+    return DUR_FILTERS.find(([key]) => key === state.filter)[2](rallyLen(r));
   }
   function undo() {
+    state.adding = false;
     if (!state.undo.length) return notify('没有可撤销的操作');
     if (!refs) return;
     pauseAndStop();
@@ -1354,59 +1292,21 @@
     ensureCurrentVisible();
     persist();
   }
-  function batchSelect(kind) {
-    if (!refs) return;
-    if (kind === 'clear') {
-      if (!state.rallies.some((r) => r.selected)) return notify('当前没有已选回合');
-      pushHistory();
-      for (const r of state.rallies) r.selected = false;
-    } else if (kind === 'restore') {
-      const next = new Map(
-        state.rallies.map((r) => [
-          r.uid,
-          state.initialSelected.has(r.uid) ? !!state.initialSelected.get(r.uid) : false,
-        ]),
-      );
-      let changed = false;
-      for (const r of state.rallies)
-        if (!!r.selected !== next.get(r.uid)) {
-          changed = true;
-          break;
-        }
-      if (!changed) return notify('当前已是初始勾选状态');
-      pushHistory();
-      for (const r of state.rallies) r.selected = next.get(r.uid);
-    } else {
-      const vis = visibleList();
-      if (!vis.length) return notify('当前列表没有回合');
-      if (kind === 'all') {
-        if (vis.every((x) => x.r.selected)) return notify('当前列表已全部勾选');
-        pushHistory();
-        for (const { r } of vis) r.selected = true;
-      } else {
-        pushHistory();
-        for (const { r } of vis) r.selected = !r.selected;
-      }
-    }
+  function batchSelect(checked) {
+    const visible = visibleList();
+    if (!visible.length) return;
+    pushHistory();
+    for (const { r } of visible) r.selected = checked;
     ensureCurrentVisible();
     persist();
   }
   function setDurationFilter(key) {
-    if (!DUR_FILTERS.some((f) => f[0] === key) || state.filter === key) return;
+    state.adding = false;
     state.filter = key;
     pauseAndStop();
     ensureCurrentVisible();
     if (current()) seekTo(clipRange(current())[0], false);
-    if (refs) refs.cards.scrollTop = 0;
-    render();
-  }
-  function setStatusFilter(key) {
-    if (!STATUS_FILTERS.some((f) => f[0] === key) || state.status === key) return;
-    state.status = key;
-    pauseAndStop();
-    ensureCurrentVisible();
-    if (current()) seekTo(clipRange(current())[0], false);
-    if (refs) refs.cards.scrollTop = 0;
+    refs.cards.scrollTop = 0;
     render();
   }
 
@@ -1414,27 +1314,30 @@
   function timeFromClientX(clientX) {
     const rect = refs.track.getBoundingClientRect();
     const dur = totalDuration();
-    const ratio = rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
-    return clamp(windowStart + ratio * windowLength, 0, dur);
+    const ratio = rect.width > 0 ? clampRally((clientX - rect.left) / rect.width, 0, 1) : 0;
+    return clampRally(windowStart + ratio * windowLength, 0, dur);
   }
   function attachDrag() {
     window.addEventListener('pointermove', onWinPointerMove, { passive: false });
     window.addEventListener('pointerup', onWinPointerUp);
     window.addEventListener('pointercancel', onWinPointerCancel);
+    window.addEventListener('blur', onWinPointerCancel);
   }
   function detachDrag() {
     window.removeEventListener('pointermove', onWinPointerMove);
     window.removeEventListener('pointerup', onWinPointerUp);
     window.removeEventListener('pointercancel', onWinPointerCancel);
+    window.removeEventListener('blur', onWinPointerCancel);
   }
   function onTrackPointerDown(e) {
     if (!refs || (e.button !== undefined && e.button !== 0)) return;
-    if (state.drag) finishDrag(true);
+    if (state.drag || state.busy) return;
     const r = current();
     const el = e.target.closest ? e.target.closest('[data-drag]') : null;
     let mode = el ? el.dataset.drag : 'seek';
     if (mode !== 'seek' && !r) mode = 'seek';
     const t0 = timeFromClientX(e.clientX);
+    if (state.adding) return addAt(t0);
     if (mode === 'seek') {
       pauseAndStop();
       seekTo(t0, false);
@@ -1454,13 +1357,12 @@
       uid: r.uid,
       pointerId: e.pointerId,
       startT: t0,
-      origStart: r.start,
-      origEnd: r.end,
-      origLand: r.land ? clone(r.land) : r.land,
-      origVerified: r.verified,
-      origEdited: r.edited,
-      historyPushed: false,
-      moved: false,
+      originalTime: refs.video.currentTime,
+      limits: editLimits(state.rallies, r, totalDuration()),
+      clientX: null,
+      preview: null,
+      edgeSince: 0,
+      edgeDirection: 0,
     };
     attachDrag();
     if (refs.track.setPointerCapture) {
@@ -1485,6 +1387,7 @@
       updatePlayheadUi(t);
       return;
     }
+    d.clientX = e.clientX;
     applyDragTime(t);
   }
   function onWinPointerUp(e) {
@@ -1492,6 +1395,7 @@
     if (!d) return;
     if (d.pointerId !== undefined && e.pointerId !== undefined && d.pointerId !== e.pointerId)
       return;
+    if (d.preview && e.clientX !== d.clientX) applyDragTime(timeFromClientX(e.clientX));
     finishDrag(false);
   }
   function onWinPointerCancel(e) {
@@ -1502,48 +1406,46 @@
     finishDrag(true);
   }
   function applyDragTime(t) {
-    const d = state.drag;
-    if (!d) return;
-    const r = findRally(d.uid);
-    if (!r) return finishDrag(true);
-    const dur = totalDuration();
-    const idx = state.rallies.indexOf(r);
-    const { minStart, maxEnd } = boundsFor(idx, r);
-    let ns = d.origStart;
-    let ne = d.origEnd;
-    if (d.mode === 'start') {
-      ns = clamp(t, minStart, d.origEnd - MIN_LEN);
-    } else if (d.mode === 'end') {
-      ne = clamp(t, d.origStart + MIN_LEN, maxEnd);
-    } else {
-      const len = d.origEnd - d.origStart;
-      const hi = Math.max(minStart, maxEnd - len);
-      ns = clamp(d.origStart + (t - d.startT), minStart, hi);
-      ne = ns + len;
-    }
-    ns = d.mode === 'end' ? d.origStart : Math.max(minStart, round3(ns));
-    ne = d.mode === 'start' ? d.origEnd : Math.min(maxEnd, round3(ne));
-    if (!(ne - ns >= 0.1 - 1e-6)) return;
-    if (ns < -1e-6 || ne > dur + 1e-6) return;
-    if (ns < minStart - 1e-6 || ne > maxEnd + 1e-6) return;
-    if (ns === r.start && ne === r.end) return;
-    if (!d.historyPushed) {
-      pushHistory();
-      d.historyPushed = true;
-    }
-    r.start = ns;
-    r.end = ne;
-    r.land = d.origLand;
-    r.verified = d.origVerified;
-    dropLand(r);
-    d.moved = true;
+    const d = state.drag, r = current();
+    if (!r || d.uid !== r.uid) return finishDrag(true);
+    const offset = t - d.startT;
+    let value = d.mode === 'move' ? round3(offset) : r[d.mode] + round3(offset);
+    if (d.mode === 'start' && t === 0) value = 0;
+    if (d.mode === 'end' && t === totalDuration()) value = t;
+    const range = proposedRange(r, d.mode, value, d.limits);
+    if (d.preview && d.preview.start === range.start && d.preview.end === range.end && d.preview.hit === range.hit) return;
+    const initial = !d.preview;
+    d.preview = range;
+    if (initial) drawBands();
     updateRangeDom();
-    const seekT = d.mode === 'end' ? ne : ns;
-    try {
-      refs.video.currentTime = clamp(seekT, 0, dur);
-    } catch (err) {}
-    updatePlayheadUi(seekT);
-    renderHead();
+    seekTo(d.mode === 'end' ? range.end : range.start, false);
+  }
+
+  function panDrag(d) {
+    if (d.preview.hit) {
+      d.edgeDirection = 0;
+      return;
+    }
+    const rect = refs.track.getBoundingClientRect();
+    const edge = Math.min(32, rect.width * 0.08);
+    const speed = clampRally((d.clientX - rect.right + edge) / edge, 0, 1)
+      - clampRally((rect.left + edge - d.clientX) / edge, 0, 1);
+    const now = performance.now();
+    // A quick visit to the edge should not shift the timeline under the pointer.
+    if (Math.sign(speed) !== d.edgeDirection) {
+      d.edgeDirection = Math.sign(speed);
+      d.edgeSince = now;
+    }
+    if (!speed || now - d.edgeSince < 180) return;
+    if ((d.mode === 'start' && speed > 0) || (d.mode === 'end' && speed < 0)) return;
+    const dt = Math.min(50, now - (d.lastScroll ?? now)) / 1000;
+    d.lastScroll = now;
+    const next = clampRally(windowStart + speed * dt * windowLength * 0.45, 0, totalDuration() - windowLength);
+    if (next === windowStart) return;
+    windowStart = next;
+    drawBands();
+    applyDragTime(timeFromClientX(d.clientX));
+    updateRangeDom();
   }
   function finishDrag(cancel) {
     const d = state.drag;
@@ -1555,45 +1457,13 @@
       } catch (e) {}
     }
     if (!d) return;
-    if (d.mode === 'seek') {
-      render();
-      return;
+    const r = current();
+    if (cancel && d.originalTime !== undefined) seekTo(d.originalTime, false);
+    if (!cancel && r && d.uid === r.uid) {
+      if (d.preview) applyRange(r, d.preview);
+      else if (d.mode === 'move') seekTo(d.startT, false);
     }
-    const r = findRally(d.uid);
-    if (r && cancel) {
-      if (d.historyPushed) state.undo.pop();
-      r.start = d.origStart;
-      r.end = d.origEnd;
-      r.land = d.origLand;
-      r.verified = d.origVerified;
-      r.edited = d.origEdited;
-      render();
-      return;
-    }
-    if (!cancel && !d.moved && d.mode === 'move') seekTo(d.startT, false);
-    if (!d.moved || !r) {
-      if (d.historyPushed) state.undo.pop();
-      if (r) {
-        r.start = d.origStart;
-        r.end = d.origEnd;
-        r.land = d.origLand;
-        r.verified = d.origVerified;
-        r.edited = d.origEdited;
-      }
-      render();
-      return;
-    }
-    if (r.start === d.origStart && r.end === d.origEnd) {
-      if (d.historyPushed) state.undo.pop();
-      r.land = d.origLand;
-      r.verified = d.origVerified;
-      r.edited = d.origEdited;
-      render();
-      return;
-    }
-    r.edited = true;
-    dropLand(r);
-    persist();
+    renderTimeline();
   }
 
   // ---------- host actions ----------
@@ -1612,13 +1482,11 @@
     }
     state.id = curId;
     state.rallies = normalizeList(d.rallies);
-    state.initialSelected = new Map(state.rallies.map((r) => [r.uid, !!r.selected]));
     state.undo = [];
     state.currentUid = null;
-    state.filter = 'ge10';
-    refs.overview.checked = false;
-    state.sort = 'orig';
-    state.status = 'all';
+    state.filter = 'ge15';
+    state.adding = false;
+    state.speed = 1;
     state.loop = false;
     state.previewing = false;
     state.exportOpen = false;
@@ -1661,16 +1529,11 @@
     if (sameCore(incoming, state.rallies)) return;
     state.rallies = incoming;
     state.undo = [];
-    for (const r of incoming)
-      if (!state.initialSelected.has(r.uid)) state.initialSelected.set(r.uid, !!r.selected);
     ensureCurrentVisible();
   }
   function syncVideoSource() {
-    const main = video;
-    let src = '';
-    if (main) src = main.src || main.currentSrc || '';
-    if (!src && state.id) src = '/' + encodeURIComponent(state.id) + '/video.mp4';
-    if (!src || !refs) return;
+    // The review player may have switched to the original for close inspection.
+    const src = `/${state.id}/video.mp4`;
     const v = refs.video;
     if (state.mediaSrc === src) return;
     state.mediaSrc = src;
@@ -1691,16 +1554,17 @@
     state.visible = true;
     if (!same) resetForId(curId, d);
     else if (!pending) syncFromData(d);
+    refs.media.textContent = data.size ? `${mediaDescription()} · ${+data.fps.toFixed(3)} fps` : '';
     syncVideoSource();
     if (state.pendingSeek != null && refs.video.readyState >= 1) {
       const t = state.pendingSeek;
       state.pendingSeek = null;
       try {
-        refs.video.currentTime = clamp(t, 0, totalDuration());
+        refs.video.currentTime = clampRally(t, 0, totalDuration());
       } catch (e) {}
     }
     try {
-      refs.video.playbackRate = Number(refs.speed.value) || state.speed || 1;
+      refs.video.playbackRate = state.speed;
     } catch (e) {}
     render();
     startRaf();
@@ -1714,6 +1578,7 @@
       return;
     }
     state.visible = false;
+    state.adding = false;
     stopRaf();
     stopPreview();
     try {
@@ -1778,6 +1643,10 @@
   // ---------- keyboard ----------
   function key(e) {
     if (!state.visible || !refs || section.hidden) return false;
+    if (state.drag && e?.key === 'Escape') {
+      finishDrag(true);
+      return true;
+    }
     if (!e || e.isComposing || state.drag || state.busy) return false;
     if (document.querySelector('dialog[open]')) return false;
     const t = e.target;
@@ -1791,6 +1660,10 @@
     )
       return false;
     const k = (e.key || '').toLowerCase();
+    if (state.adding) {
+      if (k === 'escape') addRally();
+      return false;
+    }
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl) {
       if (k === 'z' && !e.shiftKey && !e.altKey) {
@@ -1800,7 +1673,7 @@
       }
       return false;
     }
-    if (e.altKey) return false;
+    if (e.altKey || (k === ' ' && t?.matches?.('button:focus-visible, input, summary'))) return false;
     let handled = true;
     switch (k) {
       case 'i':

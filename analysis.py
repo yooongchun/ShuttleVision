@@ -86,14 +86,12 @@ def analyse(info, pose):
     pose = pose or {}
     tracks = pose.get("tracks", [])
     events = pose.get("events", [])
-    from scoring import timeline
     from flights import describe, launch_speed
 
     xyz = {f: q for f, *q in info["xyz"]}
     xyz.update({f: q for f, *q in pose.get("rig", [])})
     observed = {p[0] for p in info["points"]}
     cuts = set(info["cuts"])
-    scores = timeline(info)
     # Launch speed is solved in the calibrated reference view (camera motion removed).
     projection = None
     stable = {}
@@ -112,7 +110,7 @@ def analyse(info, pose):
         return row
 
     data = []
-    for i, r in enumerate(info["rallies"]):
+    for r in info["rallies"]:
         start = round(r["start"] * fps)
         end = round(r["end"] * fps)
         if r["land"]:
@@ -129,7 +127,6 @@ def analyse(info, pose):
                 duration=round(r["end"] - r["start"], 2),
                 players=movers,
                 contacts=len(group) if tracks else None,
-                score=scores[i],
                 shots=[
                     shot(e, group[k + 1] if k + 1 < len(group) else None, end)
                     for k, e in enumerate(group)

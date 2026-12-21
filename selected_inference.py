@@ -16,6 +16,7 @@ import math
 from pathlib import Path
 
 import vision as v
+import media
 
 CACHE_VERSION = 1
 KINDS = ("tracknet", "pose")
@@ -105,7 +106,6 @@ def _fingerprint(info, rally, kind, extra):
         "version": CACHE_VERSION,
         "kind": kind,
         "uid": str(rally.get("uid", "")),
-
         "fps": info["fps"],
         "duration": info.get("duration"),
         "height": info.get("height"),
@@ -201,7 +201,7 @@ def _plan(d, info, selected, force, kind, lead, align=None):
 def _merge_tracknet(d, info, report, selected, force):
     import tracknet
 
-    video = Path(d) / "video.mp4"
+    video = media.inference_video(d, info)
     base = info.get("baseline", info["points"])
     lead = _round_frame(PAD_SECONDS, info["fps"]) + TRACKNET_CONTEXT
     entries, pending = _plan(d, info, selected, force, "tracknet", lead, TRACKNET_GROUP)
@@ -323,7 +323,7 @@ def _merge_pose(d, info, report, force):
     import players
 
     fps = info["fps"]
-    video = Path(d) / "video.mp4"
+    video = media.inference_video(d, info)
     context = _round_frame(POSE_CONTEXT_SECONDS, fps)
     # Also keep previously computed, still-valid tracks for deselected rallies.
     entries, pending = _plan(d, info, info["rallies"], force, "pose", context)

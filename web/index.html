@@ -25,54 +25,55 @@
         ><strong>Shuttle<span>Vision</span></strong
         ><b class="tag">比赛复盘</b>
         <div class="space"></div>
-        <small>● 本机分析</small
+        <small id="libraryLabel">本地项目</small
         ><select id="library" aria-label="本地比赛记录"></select
-        ><button id="export">导出对抗 MP4</button><button class="lime" id="open">＋ 导入视频</button
+        ><button type="button" id="importVideo" class="lime">＋ 导入视频</button
         ><input id="file" type="file" hidden accept="video/mp4,.mp4" />
       </div>
     </header>
     <main class="wrap" hidden>
       <nav id="steps" aria-label="分析步骤">
-        <button data-step="1">回合识别</button><button data-step="2">回合筛选</button>
-        <button data-step="3">球路分析</button><button data-step="4">运动员分析</button>
-        <button data-step="5">综合复盘</button>
+        <button data-step="1" title="导入新视频并识别回合">导入识别<small></small></button>
+        <button data-step="2">回合筛选<small></small></button>
+        <button data-step="3">球路分析<small></small></button>
+        <button data-step="4">运动员分析<small></small></button>
+        <button data-step="5">综合复盘<small></small></button>
       </nav>
-      <section id="detected" hidden>
-        <h2>回合识别完成</h2><p id="detectedSummary"></p>
-        <p>按运动目标和击球声估算边界，尚未进行精细推理。短回合仍可在「全部」中找回。</p>
-        <button class="lime" id="toSelection">进入回合筛选 →</button>
-      </section>
       <section id="selection" hidden></section>
       <div id="workspace" hidden>
-      <div id="flowActions" class="flex">
-        <button id="backStep">← 上一步</button><b id="selectedCount"></b>
-        <select id="discipline" aria-label="比赛类型"><option value="single">单打</option><option value="double">双打</option></select>
-        <select id="scoreMode" aria-label="计分模式"><option value="clips">精彩回合 · 不计分</option><option value="match">完整比赛 · 计分</option></select>
-        <span id="stepTip"></span><div class="space"></div>
-        <button id="nextStep" class="lime"></button>
-      </div>
-      <div class="flex" id="tracking" style="flex-wrap: wrap; margin: 0 0 12px">
-        <select id="engine" aria-label="精细分析方式"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select>
-        <button id="enhance">分析已选球路</button><button id="retryBall">重算当前回合</button>
-        <b id="engineTitle">OpenCV</b><button id="compare" hidden>对比原轨迹</button><small id="trackingNote"></small>
-        <div class="space"></div>
-        <small id="source"></small>
+      <div id="flowActions" class="taskHead">
+        <div class="taskCopy">
+          <h1 id="stepTitle"></h1><span id="selectedCount"></span>
+          <p id="stepTip" aria-live="polite"></p>
+        </div>
+        <div class="taskButtons">
+          <label id="disciplineLabel">比赛类型<select id="discipline"><option value="single">单打</option><option value="double">双打</option></select></label>
+          <button id="enhance">开始球路分析</button>
+          <button id="runPose">开始姿态分析</button>
+          <button id="identity">确认球员身份</button>
+          <button id="nextStep"></button>
+          <button id="reportLink">查看报告 ↓</button>
+          <button class="lime" id="export">导出复盘视频</button>
+        </div>
       </div>
       <div class="grid">
         <section class="maincard">
+          <div class="viewerHead flex">
+            <h2>实拍回放</h2><span id="currentClip"></span><div class="space"></div>
+            <button id="undoPoint" hidden>撤销上一点</button>
+            <button id="serviceMark" hidden>看不到底线？改用前发球线</button>
+            <button id="cancelMark" hidden>取消标注</button>
+            <button id="masterView" hidden aria-pressed="false" title="原片回看需要浏览器支持原片编码">查看原片</button>
+            <button id="tail" class="on" aria-pressed="true" title="切换实拍和 3D 球路拖尾 · T">球路拖尾</button>
+            <button id="speedTag" class="on" aria-pressed="true" title="显示击球初速 · V">击球初速</button>
+            <button id="full" title="全屏回放">全屏</button>
+          </div>
           <div id="stage">
             <video id="v" playsinline preload="auto"></video>
             <canvas id="overlay"></canvas>
             <span id="heatKey" hidden>
               <span id="heatLabel"></span>　<span id="heatPeak"></span><span id="heatTime"></span>
             </span>
-            <div id="score">
-              <div class="line">
-                <span class="team" title="A 近场"><i></i>A</span><b id="a">00</b><em>:</em
-                ><b id="b">00</b><span class="team" title="B 远场">B<i></i></span>
-              </div>
-              <small id="flag"></small>
-            </div>
             <span id="badge"></span><span id="hint" hidden></span>
           </div>
           <div class="controls">
@@ -90,161 +91,91 @@
             </div>
             <div class="flex">
               <button id="prev" title="上一回合 ↑">❮</button
-              ><button id="play" class="lime" title="空格 播放或暂停">▶</button
+              ><button id="play" title="空格 播放或暂停">▶</button
               ><button id="next" title="下一回合 ↓">❯</button><output id="time"></output>
               <div class="space"></div>
-              <select id="speed" aria-label="播放倍速">
-                <option>0.25</option>
-                <option>0.5</option>
-                <option selected value="1">1.0 ×</option>
-                <option>1.5</option>
-                <option>2</option></select
-              ><button id="loop">单回合</button><button id="only" class="on">跳过间歇</button
-              ><button id="tail" class="on">拖尾</button
-              ><button id="speedTag" class="on" title="在球员头顶卡片显示最近一拍的估算初速度 V">
-                初速</button
-              ><button id="full" title="全屏回放">⛶</button>
+              <button id="speed" aria-pressed="false" title="切换正常速度与 0.5 倍慢放">慢放</button>
+              <button id="loop" aria-pressed="false">循环本回合</button>
             </div>
           </div>
         </section>
         <div class="side">
+          <section class="actionPanel" id="courtPanel">
+            <div class="flex" id="courtActions"><h2>球场设置</h2><span id="courtState"></span><div class="space"></div>
+              <button id="calibrate">标定球场</button>
+            </div>
+            <p id="courtTip"></p>
+            <div id="tracking" class="toolRow">
+              <span id="analysisState"></span><div class="space"></div>
+              <button id="retryBall">重算本回合</button>
+              <button id="retryPose">重算本回合</button>
+            </div>
+          </section>
           <section class="scene">
             <div class="flex cap">
               <h2>3D 球场</h2>
               <small>单目估算</small>
               <div class="space"></div>
-              <button id="wide" title="放大 3D 复盘">放大</button
-              ><select id="angle" aria-label="选择球场视角">
-                <option>自由视角</option>
-                <option>俯视</option>
-                <option>侧视</option>
-                <option>底线</option>
-              </select>
+              <button id="resetView" title="恢复初始角度和缩放">重置视角</button>
             </div>
             <canvas id="court"></canvas>
             <div class="flex sub">
               <span id="caption"></span>
-              <div class="space"></div>
-              <button id="calibrate">标定球场</button>
             </div>
           </section>
           <section class="review">
             <div class="flex">
               <h2 id="label">回合判读</h2>
               <div class="space"></div>
-              <button id="hitPrev" title="上一个疑似击球点 A">‹ 拍</button
-              ><button id="hitNext" title="下一个疑似击球点 D">拍 ›</button
-              ><button id="end">回看末拍 ↗</button>
-            </div>
-            <p id="reason"></p>
-            <div class="flex decisions">
-              <button data-w="A">A 得分</button><button data-w="B">B 得分</button
-              ><button data-w="-">不计分</button><button data-w="?">待定</button>
+              <button id="hitPrev" title="上一个疑似击球点 A">‹ 上一拍</button
+              ><button id="hitNext" title="下一个疑似击球点 D">下一拍 ›</button
+              ><button id="end">定位末拍</button>
             </div>
             <div class="flex options">
-              <button id="setLand">点选落点</button><button id="clearLand">清除落点</button
-              ><button id="settings">初始比分 / 赛制</button>
+              <button id="setLand">标记落点</button><button id="clearLand">清除落点</button
+              ><button id="restore">撤销标注</button>
             </div>
           </section>
         </div>
       </div>
       <section id="athletes">
-        <div class="flex cap" style="flex-wrap: wrap">
-          <h2>运动员</h2>
-          <button id="runPose">分析单打姿态</button><button id="retryPose">重算当前回合</button><button id="identity">确认球员身份</button><button id="bones" class="on" hidden>视频骨架</button
-          ><button id="figures" class="on" hidden>3D 球员</button
-          ><button id="paths" class="on" hidden title="在实拍画面和 3D 球场上显示最近 3 秒的跑位轨迹">
-            跑位</button
-          ><button id="heatToggle" hidden aria-pressed="false" title="在实拍画面保留截至当前帧的跑位细线，暂停后可查看附近的累计停留时间">
-            保留轨迹</button
-          ><select id="heatPlayer" hidden aria-label="保留轨迹的运动员"></select
-          ><select id="heatScope" hidden aria-label="轨迹累计范围">
-            <option value="match">全部已选</option>
-            <option value="rally">本回合</option></select
-          ><select id="swings" hidden aria-label="查看挥拍候选"></select>
-          <div class="space"></div>
-          <span id="poseLive"></span>
+        <div class="flex cap">
+          <label>分析对象 <select id="heatPlayer"></select></label>
+          <button id="bones" aria-pressed="true" class="on">人体骨架</button>
+          <button id="heatToggle" aria-pressed="false" title="本回合截至当前帧的移动轨迹">移动轨迹</button>
         </div>
-        <div class="foot" id="poseNote"></div>
       </section>
-      <div class="grid lower">
-        <section class="list">
-          <div class="flex cap">
-            <h2>回合列表</h2>
-            <small id="count"></small>
-            <div class="space"></div>
-            <button id="editClips">返回筛选</button><button id="restore">撤销标注</button>
-          </div>
-          <div class="scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>回合</th>
-                  <th>起止时间</th>
-                  <th>时长</th>
-                  <th>球影帧</th>
-                  <th>球路</th>
-                  <th>姿态</th>
-                  <th>得分方</th>
-                  <th>局内累计</th>
-                </tr>
-              </thead>
-              <tbody id="rows"></tbody>
-            </table>
-          </div>
-          <div class="foot">空格 播放　← → 逐帧　↑ ↓ 切换回合　T 拖尾　V 初速　R 循环　Esc 取消标注</div>
-        </section>
-        <section class="summary">
-          <div class="flex cap">
-            <h2>比赛概览</h2>
-            <div class="space"></div>
-            <button id="stats" class="on">统计</button><button id="heat">落点分区</button
-            ><button id="json">JSON ↓</button><button id="csv">CSV ↓</button>
-          </div>
-          <div id="metrics"></div>
-          <div id="zones" hidden></div>
-        </section>
-      </div>
-      <section id="lab">
-        <div class="cap flex">
-          <h2>训练复盘</h2>
-          <select id="scope" aria-label="分析范围"></select
-          ><select id="athlete" aria-label="运动员"></select>
-          <div class="space"></div>
-          <button id="print">打印 / PDF</button><button id="download">下载报告</button>
+      <section class="list">
+        <div class="flex cap"><h2>已选回合</h2><small id="count"></small></div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>回合</th><th>时长</th><th id="col3"></th><th id="col4"></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
         </div>
+      </section>
+      <section id="lab" hidden>
+        <div class="cap flex">
+          <h2 tabindex="-1" id="reportTitle">个人训练报告</h2>
+          <div class="space"></div>
+          <button id="print">导出复盘报告 · PDF</button>
+        </div>
+        <h3 id="reportName"></h3>
         <div id="insightBody"></div>
-        <div class="cap flex">
-          <h2>回合集锦</h2>
-          <select id="preset" aria-label="集锦类型">
-            <option value="length">最长三段</option>
-            <option value="hits">最多拍三段</option>
-            <option value="A">A 队确认得分</option>
-            <option value="B">B 队确认得分</option>
-            <option value="attack">包含下压候选</option>
-            <option value="custom">自选</option>
-          </select>
-          <div id="clipList" class="flex"></div>
-          <button id="montage">导出集锦 MP4</button>
-        </div>
-        <details>
-          <summary>历史比赛对比</summary>
-          <div id="historyRows" class="scroll"></div>
-        </details>
+        <div id="zones"></div>
       </section>
-      <div class="bottom">
-        <span id="replayInfo"></span>轨迹为运动候选，不代表逐帧识别成功。完整比赛的估分须人工复核。3D
-        仅展示可拟合段，非测速或判线依据。
-      </div>
+      <div class="bottom"><span id="replayInfo"></span>单目视频分析为估算结果，不作为测速或判线依据。</div>
       </div>
     </main>
     <div id="empty" hidden>
-      <h1>把时间留给每一拍</h1>
-      <p>导入固定机位的 MP4，先识别并筛选回合，再按需分析球路和跑位。</p>
-      <button id="choose" class="lime">选择本地 MP4</button>
+      <span class="introMark" aria-hidden="true">01</span>
+      <h1>导入比赛，自动识别回合</h1>
+      <p>先筛出值得回看的片段，再选择是否分析球路和跑位。</p>
+      <button id="choose" class="lime">选择本地 MP4 →</button>
+      <small>建议固定机位拍摄，单个文件不超过 20 GiB。视频仅在本机处理。</small>
     </div>
     <dialog id="busy">
-      <h2 id="progressText"></h2>
+      <h2 id="progressText" aria-live="polite"></h2>
       <progress max="100"></progress>
       <p>本地处理，请勿关闭启动窗口。</p>
     </dialog>
@@ -255,57 +186,11 @@
         <div class="flex">
           <button value="cancel">取消</button>
           <div class="space"></div>
-          <button class="lime" value="apply">保存</button>
+          <button class="lime" id="applyForm" value="apply">保存</button>
         </div>
       </form>
     </dialog>
-    <div id="toast" hidden></div>
-    <style>
-      #athletes {
-        margin-top: 14px;
-      }
-      #athletes .cap {
-        padding: 9px 15px;
-      }
-      #athletes .foot {
-        padding: 8px 15px;
-      }
-      #poseLive {
-        font-size: 13px;
-      }
-      #athletes select {
-        max-width: 185px;
-      }
-      .scene .cap {
-        flex-wrap: wrap;
-      }
-      .wide #workspace > .grid:not(.lower) {
-        grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr);
-      }
-      .wide #court {
-        min-height: 48vh;
-      }
-      .wide #stage {
-        aspect-ratio: auto;
-      }
-      .wide .controls .flex {
-        flex-wrap: wrap;
-      }
-      .wide .review {
-        display: none;
-      }
-      @media (max-width: 890px) {
-        .wide #court {
-          min-height: 45vh;
-        }
-        #poseLive {
-          width: 100%;
-        }
-        .wide #stage {
-          aspect-ratio: 16/9;
-        }
-      }
-    </style>
+    <div id="toast" role="status" hidden></div>
     <script src="/court.js"></script>
     <script src="/players.js"></script>
     <script src="/footheat.js"></script>

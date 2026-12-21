@@ -3,9 +3,7 @@
 const stepNames = ['', '回合识别', '回合筛选', '球路分析', '运动员分析', '综合复盘'];
 let replayRows = [];
 const step = () => data?.workflow.step;
-const showScores = () => step() === 5 && data.workflow.scoring;
 const originalNumber = (r) => data.rallies.indexOf(r) + 1;
-const slotAt = (r, player) => r.identity ? r.identity.indexOf(player) : player;
 const slotLabel = (slot) => (slot % 2 ? 'B' : 'A') + (data.doubles ? (slot < 2 ? '1' : '2') : '');
 function hasAnalysis(r, kind) {
   const span = data.workflow.coverage[kind]?.[r.uid];
@@ -20,45 +18,70 @@ function clipBounds(i) {
 }
 function flowControls() {
   const s = step(), wf = data.workflow;
-  for (const b of $('steps').children) {
-    if (+b.dataset.step === s) b.setAttribute('aria-current', 'step');
-    else b.removeAttribute('aria-current');
-    b.disabled = +b.dataset.step > 2 && !wf.confirmed;
+  const chosen = data.rallies.filter((r) => r.selected);
+  const count = chosen.length;
+  const done = (kind) => chosen.filter((r) => hasAnalysis(r, kind)).length;
+  const balls = done('tracknet'), people = done('pose');
+  const fast = chosen.filter((r) => hasAnalysis(r, 'opencv') || hasAnalysis(r, 'tracknet')).length;
+  const status = ['', '＋ 新视频', wf.confirmed ? `已确认 ${count} 段` : '待确认',
+    balls ? `精细 ${balls}/${count}` : fast ? `快速 ${fast}/${count}` : '可选',
+    people ? `已分析 ${people}/${count}` : '可选', '回看与导出'];
+  for (const button of $('steps').children) {
+    const n = +button.dataset.step;
+    if (n === s) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+    button.disabled = n > 2 && !wf.confirmed;
+    button.querySelector('small').textContent = button.disabled ? '确认回合后开放' : status[n];
   }
   if ($('library').selectedOptions[0]) $('library').selectedOptions[0].textContent = `${data.name} · ${stepNames[s]}`;
-  $('export').hidden = s !== 5;
-  $('detected').hidden = s !== 1;
   $('selection').hidden = s !== 2;
   $('workspace').hidden = s < 3;
-  if (s === 1) {
-    const all = data.rallies, durations = all.map((r) => r.end - r.start);
-    $('detectedSummary').textContent = `${data.name} · ${clock(data.duration)} · ${all.length} 段 · 10 秒以上 ${durations.filter((t) => t >= 9.999999).length} 段 · 最长 ${Math.max(...durations).toFixed(1)} 秒`;
-  }
   if (s < 3) return;
-  $('workspace').classList.toggle('noScore', !showScores());
-  $('workspace').classList.toggle('finalStep', s === 5);
-  $('score').hidden = !showScores();
-  $('scoreMode').hidden = s !== 5;
-  $('scoreMode').value = wf.scoring ? 'match' : 'clips';
-  $('discipline').hidden = s === 5;
+  const ballStep = s === 3, poseStep = s === 4, final = s === 5;
+  const calibrated = !!data.corners;
+  const ballReady = (canEnhance ? balls : fast) === count;
+  const poseReady = !!pose && people === count;
+  $('reportLink').hidden = $('export').hidden = $('lab').hidden = !final;
+  $('disciplineLabel').hidden = !ballStep;
   $('discipline').value = data.doubles ? 'double' : 'single';
-  $('tracking').hidden = s !== 3;
-  $('athletes').hidden = s === 3 || (s === 5 && !pose);
-  $('speedTag').hidden = s === 3 || !pose;
-  $('lab').hidden = s !== 5;
-  $('runPose').hidden = $('retryPose').hidden = $('identity').hidden = s !== 4;
-  $('identity').disabled = !pose;
-  $('runPose').textContent = !canPose ? '未安装姿态模型' : '分析已选姿态';
-  $('engine').options[0].disabled = !canEnhance;
-  if (!canEnhance) $('engine').value = 'opencv';
-  $('retryBall').disabled = !canEnhance || $('engine').value !== 'tracknet';
-  $('retryPose').disabled = !canPose || !data.corners;
-  $('nextStep').hidden = s === 5;
-  $('nextStep').textContent = s === 3 ? '运动员分析 →' : '综合复盘 →';
-  $('selectedCount').textContent = `已选 ${rows().length} 段 · ${clock(rows().reduce((a, r) => a + r.end - r.start, 0))}`;
-  $('stepTip').textContent = s === 3 ? '二维球路无需标定。可直接进入运动员分析。' : s === 4 ?
-    (data.corners ? '分析后暂停并点击人物，可确认身份或标记自己。' : '请先在右侧标定球场，再分析姿态。') :
-    (wf.scoring ? '计分含估算，请人工复核。' : '仅复盘已选片段，不累计比赛比分。');
+  $('courtActions').hidden = $('courtTip').hidden = !ballStep && calibrated;
+  $('courtPanel').hidden = final;
+  $('athletes').hidden = $('speedTag').hidden = !pose;
+  $('enhance').hidden = !ballStep || ballReady;
+  $('retryBall').hidden = !ballStep || !canEnhance || !balls;
+  $('retryPose').hidden = !poseStep || !pose || !canPose;
+  $('identity').hidden = !poseStep || !pose;
+  $('runPose').hidden = !poseStep || !calibrated || !canPose || poseReady;
+  $('nextStep').hidden = final;
+  $('selectedCount').textContent = `已选 ${count} 段 · ${clock(chosen.reduce((a, r) => a + r.end - r.start, 0))}`;
+  $('courtState').textContent = calibrated ? '已标定' : poseStep ? '姿态分析必需' : '可选';
+  $('courtState').className = calibrated ? 'done' : 'todo';
+  $('courtTip').textContent = calibrated ? '标定适用于当前机位。重新标定后需重新分析姿态。' :
+    '暂停在场线清晰的一帧，按远左、远右、近右、近左依次点选四角。';
+  $('analysisState').textContent = ballStep ? `球路 · 已分析 ${canEnhance ? balls : fast}/${count}` : `姿态 · 已分析 ${people}/${count}`;
+  let primary;
+  if (ballStep) {
+    $('stepTitle').textContent = ballReady ? '检查球路与落点' : '识别羽毛球轨迹';
+    $('stepTip').textContent = ballReady ? '定位末拍后可手动标记落点。' : canEnhance ?
+      '选择比赛类型，分析已选回合。仅看二维球路无需标定。' : '未安装精细模型，将使用快速识别。';
+    $('nextStep').textContent = ballReady ? '下一步：运动员分析 →' : '跳过，去运动员分析 →';
+    primary = ballReady ? 'nextStep' : 'enhance';
+  } else if (poseStep) {
+    $('stepTitle').textContent = poseReady ? '核对球员与跑位' : '识别运动员姿态';
+    $('stepTip').textContent = !canPose && !pose ? '未安装姿态模型，可先跳过此步。' :
+      !calibrated ? '先标定球场，再分析姿态。' : poseReady ? '暂停后点击人物标记自己，开启移动轨迹查看本回合跑位。' :
+      `按${data.doubles ? '双打' : '单打'}分析已选回合。更改人数请返回球路分析。`;
+    $('nextStep').textContent = poseReady ? '下一步：综合复盘 →' : '跳过，去综合复盘 →';
+    primary = poseReady || !canPose ? 'nextStep' : calibrated ? 'runPose' : 'calibrate';
+  } else {
+    $('stepTitle').textContent = '回看与导出';
+    $('stepTip').textContent = '视频沿用当前实拍画面的叠加设置。纯净视频可在回合筛选页导出。';
+    primary = 'export';
+  }
+  if (primary === 'calibrate') $('nextStep').before($('calibrate'));
+  else $('courtActions').append($('calibrate'));
+  for (const name of ['calibrate', 'enhance', 'runPose', 'nextStep', 'export'])
+    $(name).classList.toggle('lime', name === primary);
 }
 function showStep(restart = false) {
   const prior = current()?.uid;
@@ -90,6 +113,7 @@ async function goStep(target, confirm = false) {
   await configureFlow({ step: target, confirm, revision: data.workflow.revision });
   undo = [];
   showStep(from < 3);
+  window.scrollTo(0, 0);
 }
 async function flushSelection() {
   if (!await selectionUI.flush()) throw Error('修改尚未保存，请重试保存后再离开');
@@ -130,6 +154,7 @@ function editIdentities(person = null) {
   video.pause();
   const wf = data.workflow, n = data.doubles ? 4 : 2;
   let order = [...(current().identity || Array.from({ length: n }, (_, i) => i))];
+  $('applyForm').textContent = '保存球员身份';
   $('formTitle').textContent = `球员身份 · 回合 #${originalNumber(current())}`;
   $('fields').innerHTML = `<p>按当前画面的近场 A / 远场 B 填写姓名。若编号追踪有误，交换位置即可保留同一人的累计数据。</p>
     <div id="assignments"></div><div class="flex"><button type="button" id="swapEnds">双方换边</button>
@@ -171,30 +196,29 @@ function editIdentities(person = null) {
       rawPose = await api(id + '/players');
       undo = [];
       showStep();
-      if (me >= 0) $('heatPlayer').value = String(me);
+      if (me >= 0) {
+        $('heatPlayer').value = String(me);
+        $('heatPlayer').onchange();
+      }
     });
   };
   $('form').showModal();
   if (person !== null) inputs[person].focus();
 }
 function initFlow() {
-  for (const b of $('steps').children) b.onclick = () => run(() => goStep(+b.dataset.step));
-  $('toSelection').onclick = $('editClips').onclick = () => run(() => goStep(2));
+  for (const b of $('steps').children) b.onclick = () => {
+    if (b.dataset.step === '1') $('file').click();
+    else run(() => goStep(+b.dataset.step));
+  };
   $('nextStep').onclick = () => run(() => goStep(step() + 1));
-  $('backStep').onclick = () => run(() => goStep(step() - 1));
-  $('engine').onchange = flowControls;
-  $('enhance').onclick = () => inferSelection($('engine').value);
+  $('reportLink').onclick = () => {
+    $('reportTitle').focus({ preventScroll: true });
+    $('lab').scrollIntoView({ block: 'start' });
+  };
+  $('enhance').onclick = () => inferSelection(canEnhance ? 'tracknet' : 'opencv');
   $('retryBall').onclick = () => inferSelection('tracknet', true);
   $('runPose').onclick = () => inferSelection('pose');
   $('retryPose').onclick = () => inferSelection('pose', true);
   $('identity').onclick = () => editIdentities();
   $('discipline').onchange = () => update((t) => t.doubles = $('discipline').value === 'double');
-  $('scoreMode').onchange = () => run(async () => {
-    const scoring = $('scoreMode').value === 'match';
-    $('scoreMode').value = data.workflow.scoring ? 'match' : 'clips';
-    if (scoring && rows().length !== data.rallies.length) return notify('完整比赛需在筛选页选中所有回合，包括 10 秒以下的回合');
-    busy('切换计分模式…');
-    await configureFlow({ scoring });
-    showStep();
-  });
 }

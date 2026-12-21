@@ -3,6 +3,7 @@
 import math
 import time
 from inference import progress
+import media
 import vision as v
 from vision import cv, np, nframes, pace
 
@@ -119,52 +120,43 @@ def infer_ranges(path, height, report, ranges, on_result=None):
         return []
     started = time.monotonic()
     net = v.load_net(MODEL, DIGEST)
-    bg = background(path)
+    # Background is a global, low-resolution reference. Decode selected windows from the master.
+    bg = background(path.path.with_name("video.mp4") if isinstance(path, media.Original) else path)
     old = cv.getNumThreads()
     buf = np.zeros((1, 32, H, W), np.float32)
     buf[0, :3] = bg / 255.0
     results = []
     total = sum(b - a for a, b in ranges)
     done = 0
-    cap = v.capture(path)
     try:
         cv.setNumThreads(6)
-        n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
         for start, stop in ranges:
             if start % N:
                 raise ValueError("TrackNet 分段起点未对齐 8 帧")
-            stop = min(stop, n)
-            if stop <= start:
-                raise ValueError("TrackNet 分段超出视频范围")
             t0 = time.monotonic()
-            cap.set(cv.CAP_PROP_POS_FRAMES, start)
             raw = []
-            # Decode one model window at a time. Adjacent rallies may form a long run.
-            for f in range(start, stop, N):
-                take = min(N, stop - f)
-                for j in range(N):
-                    if j < take:
-                        ok, frame = cap.read()
-                        if not ok:
-                            raise ValueError("TrackNet 分段读取不完整")
-                        image = rgb(frame) / 255.0
-                    buf[0, 3 + j * 3 : 6 + j * 3] = image
-                net.setInput(buf)
-                heat = net.forward()
-                if heat.shape != (1, N, H, W):
-                    raise ValueError("TrackNet 热图维度异常")
-                raw.extend(peaks(h, height) for h in heat[0, :take])
-                done += take
-                if report and (done % 32 == 0 or f + take == stop):
-                    report(5 + int(80 * done / total),
-                           "TrackNetV3 · " + progress(net, started, done, total))
+            with media.frames(path, start, stop) as frames:
+                for f in range(start, stop, N):
+                    take = min(N, stop - f)
+                    for j in range(N):
+                        if j < take:
+                            image = rgb(next(frames)) / 255.0
+                        buf[0, 3 + j * 3 : 6 + j * 3] = image
+                    net.setInput(buf)
+                    heat = net.forward()
+                    if heat.shape != (1, N, H, W):
+                        raise ValueError("TrackNet 热图维度异常")
+                    raw.extend(peaks(h, height) for h in heat[0, :take])
+                    done += take
+                    if report and (done % 32 == 0 or f + take == stop):
+                        report(5 + int(80 * done / total),
+                               "TrackNetV3 · " + progress(net, started, done, total))
             result = dict(raw=raw, start=start, stop=stop,
                           seconds=round(time.monotonic() - t0, 2), backend=net.backend)
             results.append(result)
             if on_result:
                 on_result(result)
     finally:
-        cap.release()
         cv.setNumThreads(old)
     return results
 
@@ -227,6 +219,10 @@ def _refine_at(cap, scale, model, classic, f):
     ok, bgr = cap.retrieve()
     if not ok:
         return
+    _refine_image(bgr, scale, model, f)
+
+
+def _refine_image(bgr, scale, model, f):
     _, x, y, k, s = model[f]
     left = max(0, round((x - 43) * scale))
     top = max(0, round((y - 26) * scale))
@@ -280,6 +276,20 @@ def refine_frames(path, model, classic, frames=None):
         if f in model and f not in classic
     )
     if not wanted:
+        return
+    if isinstance(path, media.Original):
+        # Group nearby corrections so a 4K decoder is not opened for every missed point.
+        runs = []
+        for f in wanted:
+            if not runs or f - runs[-1][1] > path.fps:
+                runs.append([f, f])
+            else:
+                runs[-1][1] = f
+        for lo, hi in runs:
+            with media.frames(path, lo, hi + 1) as stream:
+                for f, frame in enumerate(stream, lo):
+                    if f in model and f not in classic:
+                        _refine_image(frame, path.width / 1280, model, f)
         return
     cap = v.capture(path)
     scale = cap.get(cv.CAP_PROP_FRAME_WIDTH) / 1280

@@ -1,28 +1,20 @@
 'use strict';
 // Orbiting orthographic view in metres, centred below the net.
-const arena = document.querySelector('#court'),
-  view = document.querySelector('#angle');
-let yaw = 1.04,
-  pitch = 0.62,
-  drag = null,
-  zoom = 1;
-view.onchange = () => {
-  [yaw, pitch] = [
-    [1.04, 0.62],
-    [0, Math.PI / 2],
-    [Math.PI / 2, 0.14],
-    [0, 0.56],
-  ][view.selectedIndex];
+const arena = document.querySelector('#court');
+let yaw, pitch, drag = null, zoom;
+function resetCourt() {
+  yaw = 1.2;
+  pitch = 1.12;
   zoom = 1;
   dirty = true;
-};
+}
+document.querySelector('#resetView').onclick = resetCourt;
 arena.onpointerdown = (e) => {
   arena.setPointerCapture(e.pointerId);
   drag = [e.clientX, e.clientY, yaw, pitch];
 };
 arena.onpointermove = (e) => {
   if (!drag) return;
-  view.selectedIndex = 0;
   yaw = drag[2] + (e.clientX - drag[0]) * 0.01;
   pitch = Math.max(0.06, Math.min(Math.PI / 2, drag[3] + (e.clientY - drag[1]) * 0.009));
   dirty = true;
@@ -158,15 +150,15 @@ function scene(frame, r) {
     '#fff',
     1.6,
   );
-  drawPlayers3D(c, frame, p, k, line, r);
+  drawPlayers3D(c, frame, p, k, line);
   let prev = null,
     seen = false;
-  const tail = nframes(32);
+  const tail = active('tail') ? shuttleTail() : 0;
   for (let i = Math.max(0, frame - tail); i <= frame; i++) {
-    const xyz = (pose && active('figures') && rig.get(i)) || spaceMap.get(i);
+    const xyz = (pose && rig.get(i)) || spaceMap.get(i);
     if (!xyz || i < r.start * fps()) continue;
     if (prev && i - prev.i <= nframes(3) && prev.id === pointMap.get(i)?.[3]) {
-      c.globalAlpha = Math.max(0.16, 1 - (frame - i) / (tail + 1));
+      c.globalAlpha = (1 - (frame - i) / (tail + 1)) ** 1.4;
       line([prev.xyz, xyz], '#ddff76', 1.4);
     }
     prev = { xyz, id: pointMap.get(i)?.[3], i };

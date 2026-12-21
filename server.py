@@ -17,12 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vision as v
 import camera
 import workflow
+import media
 import tracknet
 import players
 from runtime_paths import sha256_file
 
 WEB = v.ROOT / "web"
-QUALITY_LABEL = {"original": "原画质", "compact": "压缩画质"}
+QUALITY_LABEL = {"proxy": "智能代理", "direct": "原片直读", "original": "原分辨率转码", "compact": "轻量压缩"}
 PORT = 8765
 HOST = f"127.0.0.1:{PORT}"
 status = {}
@@ -33,7 +34,7 @@ thumb_slots = threading.Semaphore(2)
 
 
 def load(d):
-    # Scoring inference is recomputed on read, so manual winners stay untouched.
+    # Retain legacy hand-edited fields while recomputing floor projections.
     info = json.loads((d / "analysis.json").read_text(encoding="utf8"))
     return v.review(workflow.prepare(info, has_pose=(d / "players.json").is_file()))
 
@@ -120,7 +121,7 @@ def analyse_selected(d, job, kind, force):
             active_jobs.pop(d.name, None)
 
 
-def analyse(d, name, quality="compact"):
+def analyse(d, name, quality="proxy"):
     src = d / "input.mp4"
     dest = d / "video.mp4"
 
@@ -130,16 +131,30 @@ def analyse(d, name, quality="compact"):
     try:
         with lock:
             fps = v.source_fps(src)
-            report(2, f"生成{QUALITY_LABEL[quality]}回放副本 · {fps:g} fps")
+            report(2, f"{QUALITY_LABEL[quality]} · 读取视频 · {fps:g} fps")
             sha = sha256_file(src)
-            v.normalize(src, dest, fps, quality)
+            source_size = media.dimensions(src)
+            if quality == "direct":
+                src.replace(dest)
+            else:
+                report(5, "生成浏览器预览 · 保留帧率")
+                v.normalize(src, dest, fps, quality)
             report(23, "扫描运动目标和击球声")
-            out = v.finish(v.detect(dest, report), name, sha, report, quality)
+            scan = v.detect(dest, report, direct=quality == "direct")
+            out = v.finish(scan, name, sha, report, quality)
+            out["sourceSize"] = source_size
+            if quality == "proxy":
+                src.replace(d / "source.mp4")
             v.save(d / "analysis.json", workflow.prepare(out, new=True))
             report(100, "回合识别完成")
-    except Exception:
+    except Exception as e:
         traceback.print_exc()
-        report(-1, "回合识别失败，请检查视频和可用空间。")
+        # This directory was allocated for this upload only. Don't leave multi-GB orphans.
+        if not (d / "analysis.json").exists():
+            dest.unlink(missing_ok=True)
+            (d / "source.mp4").unlink(missing_ok=True)
+        detail = str(e) if isinstance(e, ValueError) else "请检查视频和可用空间"
+        report(-1, "回合识别失败：" + detail)
     finally:
         src.unlink(missing_ok=True)
 
@@ -179,47 +194,30 @@ def edit(d, patch):
         for r in rows:
             r.pop("identity", None)
     workflow.validate_rows({**a, "doubles": bool(patch["doubles"])}, rows)
-    if len(patch["initial"]) != 2 or not all(
-        type(x) == int and 0 <= x <= 999 for x in patch["initial"]
-    ):
-        raise ValueError("请输入有效的初始分")
-    a.update(
-        initial=patch["initial"],
-        doubles=bool(patch["doubles"]),
-        rallies=rows,
-        target=patch.get("target", a.get("target", 0)),
-    )
+    # Preserve old scores if present; this editor only updates court and landing annotations.
+    a.update(doubles=bool(patch["doubles"]), rallies=rows)
     v.save(d / "analysis.json", v.review(a))
     return a
 
 
-def export(d, overlay=False, selection=None, selected_only=False, layers=None):
+def export(d, overlay=False, selected_only=False, layers=None, player="all"):
     info = load(d)
-    a = workflow.active(info) if selected_only or selection is not None else info
+    a = workflow.active(info) if selected_only else info
+    if player != "all" and player not in [str(i) for i in range(4 if a["doubles"] else 2)]:
+        raise ValueError("请选择有效的球员")
     if layers is not None:
-        if not isinstance(layers, list) or not set(layers) <= {"ball", "paths", "retain", "bones", "cards", "score"}:
+        if not isinstance(layers, list) or not set(layers) <= {"ball", "retain", "bones", "cards"}:
             raise ValueError("请选择有效的叠加内容")
         a["layers"] = layers
     quality = v.QUALITY[a.get("quality", "compact")]
     clips = []
-    src = d / "video.mp4"
-    target = d / (
-        "clips.mp4" if selection is not None else "highlight.mp4" if overlay else "rallies.mp4"
-    )
-    if selection is not None:
-        if (
-            not isinstance(selection, list)
-            or not selection
-            or not all(type(i) == int and 0 <= i < len(a["rallies"]) for i in selection)
-        ):
-            raise ValueError("请选择有效的回合")
-        a["rallies"] = [a["rallies"][i] for i in sorted(set(selection))]
+    src = media.master(d, a)
+    target = d / ("highlight.mp4" if overlay else "rallies.mp4")
     # Each part starts on its own accurately decoded frame. Concatenate local names only.
     try:
         if overlay:
             from annotated import encode
 
-            src = d / "overlay-temp.mp4"
             launches = []
             tracks = []
             floors = []
@@ -231,8 +229,11 @@ def export(d, overlay=False, selection=None, selected_only=False, layers=None):
                 report = summarise(a, pose)
                 # report["players"] is 0 when the pose no longer matches the calibration.
                 if report["players"]:
-                    tracks = [{row[0]: row[4] for row in rows} for rows in pose["tracks"]]
-                    floors = [{row[0]: row[1:3] for row in rows} for rows in pose["tracks"]]
+                    # Keep identity indices stable when showing just one player.
+                    for i, rows in enumerate(pose["tracks"]):
+                        visible = rows if player in ("all", str(i)) else []
+                        tracks.append({row[0]: row[4] for row in visible})
+                        floors.append({row[0]: row[1:3] for row in visible})
                     launches = sorted(
                         (
                             (q["frame"], q["launch"], q["player"])
@@ -241,33 +242,28 @@ def export(d, overlay=False, selection=None, selected_only=False, layers=None):
                         ),
                         key=lambda q: q[0],
                     )
-            encode(d / "video.mp4", src, a, launches, tracks, floors, quality["overlay"])
+        fps = a["fps"]
+        manifest = []
         for i, (start, end) in enumerate(workflow.clips(a, a["rallies"])):
-            name = d / f"part{i}.mp4"
+            # Avoid AAC encoder padding at every cut. Encode audio once at final mux.
+            name = d / f"part{i}.mov"
             clips.append(name)
-            v.ff(
-                [
-                    "-ss",
-                    start,
-                    "-i",
-                    src,
-                    "-t",
-                    end - start,
-                    "-c:v",
-                    "libx264",
-                    "-threads",
-                    "4",
-                    "-preset",
-                    "veryfast",
-                    "-crf",
-                    quality["export"],
-                    "-c:a",
-                    "aac",
-                    name,
-                ]
-            )
+            first, stop = round(start * fps), round(end * fps)
+            stop = max(first + 1, stop)
+            manifest.append(f"file {name.name}\nduration {(stop-first)/fps:.9f}\n")
+            if overlay:
+                encode(src, name, a, launches, tracks, floors, quality["overlay"],
+                       first=first, stop=stop, index=i)
+                continue
+            args, filters = media.video_input(src, fps, first, stop)
+            v.ff([
+                *args, "-map", "0:v:0", "-map", "0:a:0?", "-vf", filters,
+                "-af", f"atrim=start={first / fps}:end={stop / fps},asetpts=PTS-STARTPTS",
+                "-c:v", "libx264", "-threads", "4", "-preset", "veryfast",
+                "-pix_fmt", "yuv420p", "-crf", quality["export"], "-c:a", "pcm_s16le", name,
+            ])
         listing = d / "clips.txt"
-        listing.write_text("".join(f"file {p.name}\n" for p in clips), encoding="ascii")
+        listing.write_text("".join(manifest), encoding="ascii")
         v.ff(
             [
                 "-f",
@@ -276,16 +272,16 @@ def export(d, overlay=False, selection=None, selected_only=False, layers=None):
                 "1",
                 "-i",
                 listing,
-                "-c",
+                "-c:v",
                 "copy",
+                "-c:a",
+                "aac",
                 "-movflags",
                 "+faststart",
                 target,
             ]
         )
     finally:
-        if src.name == "overlay-temp.mp4":
-            src.unlink(missing_ok=True)
         for p in clips:
             p.unlink(missing_ok=True)
 
@@ -333,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+            "default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
         )
         self.send_header(
             "Content-Type",
@@ -364,7 +360,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if self.headers.get("Host") != HOST:
             return self.send_error(403)
-        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|rallies|highlight|clips)\.mp4", path)
+        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|source|rallies|highlight|clips)\.mp4", path)
         if not match:
             return self.send_error(404)
         self.file(v.DATA / match[1] / (match[2] + ".mp4"))
@@ -427,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"tracknet": tracknet.MODEL.is_file(), "pose": players.MODEL.is_file()}
                 )
             if path == "/upload" and post:
-                quality = self.headers.get("X-Quality", "compact")
+                quality = self.headers.get("X-Quality", "proxy")
                 if quality not in v.QUALITY:
                     raise ValueError("未知画质选项")
                 if not 32 < n < 20 * 1024**3:
@@ -453,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
                 ).start()
                 return self.send(d.name)
             m = re.fullmatch(
-                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|court|insights|montage|clips\.mp4)",
+                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|insights|clips\.mp4)",
                 path,
             )
             if not m:
@@ -494,18 +490,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "private, max-age=86400")
                     self.end_headers()
                     return self.wfile.write(jpg)
-                if op == "court":
-                    at = int(parse_qs(urlsplit(self.path).query).get("frame", ["0"])[0])
-                    info = load(d)
-                    if at == 0 and info.get("sha") in v.CALIBRATIONS:
-                        return self.send({"corners": v.CALIBRATIONS[info["sha"]]})
-                    cap = v.capture(d / "video.mp4")
-                    try:
-                        cap.set(1, at)
-                        ok, b = cap.read()
-                        return self.send(camera.propose(b) if ok else None)
-                    finally:
-                        cap.release()
                 if op.endswith(".mp4"):
                     return self.file(d / op)
             elif op in ("selection", "workflow") and 0 < n <= 5000000:
@@ -543,19 +527,15 @@ class Handler(BaseHTTPRequestHandler):
                 patch = json.loads(self.rfile.read(n))
                 with lock:
                     return self.send(edit(d, patch))
-            elif op == "montage" and 0 < n < 50000:
-                selection = json.loads(self.rfile.read(n))
-                if not isinstance(selection, list):
-                    raise ValueError("需要回合编号")
-                with lock:
-                    export(d, selection=selection)
-                return self.send(True)
             elif op in ("export", "render"):
                 if n > 1024:
                     raise ValueError("导出选项无效")
-                layers = json.loads(self.rfile.read(n)) if n else None
+                config = json.loads(self.rfile.read(n)) if n else {}
+                if isinstance(config, list):
+                    config = {"layers": config}
                 with lock:
-                    export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1", layers=layers)
+                    export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1",
+                           layers=config.get("layers"), player=config.get("player", "all"))
                 return self.send(True)
             self.send_error(405)
         except (ConnectionError, BrokenPipeError):

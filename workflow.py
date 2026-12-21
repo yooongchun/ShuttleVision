@@ -11,7 +11,7 @@ def prepare(info, *, new=False, has_pose=False):
         return info
     rows = info['rallies']
     for i, r in enumerate(rows):
-        r.update(uid=f'r{i + 1}', selected=not new or round(r['end'] - r['start'], 6) >= 10,
+        r.update(uid=f'r{i + 1}', selected=not new or round(r['end'] - r['start'], 6) >= 15,
                  edited=False, reviewed=not new)
     coverage = {}
     if not new:

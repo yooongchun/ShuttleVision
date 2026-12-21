@@ -39,10 +39,10 @@ def usable(fps):
     return math.isfinite(fps) and 1 <= fps <= 240
 
 
-# Import quality, chosen once per upload and stored in the record. "original" keeps the
-# source resolution; "compact" fits the replay into 1280x720. Both keep the source frame
-# rate and re-encode to H.264 so the replay plays in the browser. CRF per encode stage.
+# Old "original" projects contain a full-size H.264 transcode, not an untouched source.
 QUALITY = {
+    "proxy": dict(replay=18, overlay=14, export=14),
+    "direct": dict(overlay=14, export=14),
     "original": dict(replay=14, overlay=12, export=14),
     "compact": dict(replay=16, overlay=15, export=18),
 }
@@ -100,17 +100,24 @@ def source_fps(path):
     return fps if usable(fps) else BASE_FPS
 
 
+def frame_rate(fps):
+    return str(Fraction(fps).limit_denominator(1001))
+
+
 def normalize(src, dest, fps=None, quality="compact"):
     # Keep the source rate. The filter only regularises variable frame rates to a constant
     # one, so every source frame survives unless its timestamps were irregular.
     if quality not in QUALITY:
         raise ValueError("未知画质选项")
     fps = source_fps(src) if fps is None else fps
-    fit = (
-        "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
-        if quality == "compact"
-        else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-    )
+    if quality == "direct":
+        raise ValueError("原片直读无需转码")
+    if quality == "proxy":
+        fit = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    elif quality == "compact":
+        fit = "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    else:
+        fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
     ff(
         [
             "-protocol_whitelist",
@@ -124,7 +131,7 @@ def normalize(src, dest, fps=None, quality="compact"):
             "-map",
             "0:a:0?",
             "-vf",
-            f"{fit},setsar=1,fps={Fraction(fps).limit_denominator(1001)}",
+            f"{fit},setsar=1,fps={frame_rate(fps)}:start_time=0",
             "-c:v",
             "libx264",
             "-preset",
@@ -337,7 +344,7 @@ def flights(keep, fps):
     return [best[i] for i in sorted(best)]
 
 
-def detect(path, report):
+def detect(path, report, *, direct=False):
     cap = capture(path)
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
     h = int(cap.get(cv.CAP_PROP_FRAME_HEIGHT))
@@ -351,12 +358,17 @@ def detect(path, report):
     view = (1280, round(h * 1280 / w)) if w != 1280 else None
     prev = img = None
     frames = [[]]
+    count = 0
     cuts = []
     last = None
     while True:
         ok, frame = cap.read()
         if not ok:
             break
+        if direct and abs(cap.get(cv.CAP_PROP_POS_MSEC) * fps / 1000 - count) > 0.5:
+            cap.release()
+            raise ValueError("原片时间戳不规则或无法校验，请改用智能代理")
+        count += 1
         gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
         if view:
             gray = cv.resize(gray, view, interpolation=cv.INTER_AREA)
@@ -376,6 +388,8 @@ def detect(path, report):
                 "追踪球影 · %.0f / %.0f 秒" % (len(frames) / fps, n / fps),
             )
     cap.release()
+    if direct and n and count != n:
+        raise ValueError("原片解码不完整，请改用智能代理")
     if len(frames) < 6:
         raise ValueError("视频太短")
     return dict(
@@ -562,6 +576,16 @@ def review(info):
     from scoring import timeline
 
     mats = matrices(info)
+    # Workflow projects need floor positions but no score inference. Keep existing
+    # legacy score fields intact rather than rewriting them during an edit.
+    if "workflow" in info:
+        for r in info["rallies"]:
+            r["zone"] = None
+            if H is not None and r.get("land"):
+                at, x, y = r["land"]
+                r["zone"] = on_floor(H, *unwarp(mats, at, [x, y]))
+        info["floor"] = H.round(6).tolist() if H is not None else None
+        return info
     frames = [p[0] for p in info["points"]]
     xyz = {p[0]: p[1:] for p in info["xyz"]}
     for r in info["rallies"]:
@@ -641,4 +665,5 @@ def finish(info, name, sha, report, quality="compact"):
         doubles=False,
     )
     # Calibration and 3-D fitting are explicit follow-up steps, never import work.
-    return review(info)
+    info["floor"] = None
+    return info

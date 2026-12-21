@@ -22,16 +22,29 @@ class ProjectWorkflow(unittest.TestCase):
         info['rallies'] = vision.segment(info)
         workflow.prepare(info, new=True)
         r = info['rallies'][0]
-        self.assertEqual((r['start'], r['end'], r['selected']), (1, 11, True))
+        self.assertEqual((r['start'], r['end'], r['selected']), (1, 11, False))
         self.assertEqual(list(workflow.clips(info, [r])), [(0, 12)])
 
     def test_threshold_and_handles(self):
         info = workflow.prepare(example(), new=True)
         self.assertEqual(info['workflow']['step'], 2)
         self.assertFalse(info['workflow']['scoring'])
-        self.assertEqual([r['selected'] for r in info['rallies']], [False, True, True, True, True])
+        self.assertEqual([r['selected'] for r in info['rallies']], [False, False, True, True, True])
         self.assertEqual(list(workflow.clips(info, workflow.chosen(info))),
-                         [(11, 22.5), (22.5, 39), (39, 61), (61, 92)])
+                         [(22, 39), (39, 61), (61, 92)])
+
+    def test_fifteen_second_cutoff_is_only_applied_at_import(self):
+        info = example()
+        info['duration'] = 175
+        for i, duration in enumerate([14.999, 15, 15.001, 29.999, 30]):
+            info['rallies'][i].update(start=i * 35, end=i * 35 + duration)
+        workflow.prepare(info, new=True)
+        self.assertEqual([r['selected'] for r in info['rallies']], [False, True, True, True, True])
+        info['rallies'][0]['selected'] = True
+        info['rallies'][-1]['selected'] = False
+        workflow.prepare(info)
+        self.assertTrue(info['rallies'][0]['selected'])
+        self.assertFalse(info['rallies'][-1]['selected'])
 
     def test_selection_requires_confirmation_and_never_loses_hidden_rows(self):
         info = workflow.prepare(example(), new=True)
@@ -43,7 +56,7 @@ class ProjectWorkflow(unittest.TestCase):
         with self.assertRaises(ValueError):
             workflow.select(info, patch)
         workflow.configure(info, dict(step=3, confirm=True, revision=1))
-        self.assertEqual([r['uid'] for r in workflow.active(info)['rallies']], ['r2', 'r4', 'r5'])
+        self.assertEqual([r['uid'] for r in workflow.active(info)['rallies']], ['r4', 'r5'])
         self.assertEqual(len(info['rallies']), 5)
         with self.assertRaises(ValueError):
             workflow.configure(info, dict(step=5, scoring=True))

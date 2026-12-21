@@ -24,7 +24,8 @@ function replay(rate, rallies, sampleTracks) {
   vm.runInNewContext(`${players}\n${code}\ntracks = sampleTracks;`, context);
   let state;
   return (frame, scope = null, player = '0') => {
-    state = context.updateFootHeat(state, frame, scope, player);
+    const rally = scope ?? rallies.findLast((r) => frame >= r.start * rate) ?? rallies[0];
+    state = context.updateFootHeat(state, frame, rally, player);
     return state;
   };
 }
@@ -45,9 +46,9 @@ test('seeks, repeated frames, landing, gaps and per-rally resets', () => {
   assert.equal(at(2).peak, 2);
   assert.equal(at(2).peak, 2);
   assert.equal(at(7).peak, 3);
-  assert.equal(at(14).peak, 6);
+  assert.equal(at(14).peak, 3);
   assert.equal(at(2).peak, 2);
-  assert.equal(at(14).peak, 6);
+  assert.equal(at(14).peak, 3);
   assert.equal(at(10, rallies[1]).peak, 2);
   assert.equal(at(2, rallies[0]).peak, 2);
 });
@@ -62,8 +63,9 @@ test('retained lines follow exact projected positions and never bridge gaps or r
   at(1);
   at(1);
   assert.deepEqual(commands, [['M', 5, 8], ['L', 5.25, 9.5]]);
-  at(9);
-  assert.deepEqual(commands.map(([op]) => op), ['M', 'L', 'M', 'L', 'M', 'L']);
+  at(4);
+  assert.deepEqual(commands.map(([op]) => op), ['M', 'L', 'M', 'L']);
+  assert.deepEqual(at(9).paths[0].line.commands, [['M', 5, 8], ['L', 5, 8]]);
   assert.equal(at(1).paths[0].line.commands.length, 2);
   const all = at(9, rallies[1], 'all').paths;
   assert.equal(all.length, 2);
