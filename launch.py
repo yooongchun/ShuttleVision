@@ -32,6 +32,14 @@ def setup():
         ],
         check=True,
     )
+    # onnx is a build-time dependency for the TrackNet/InpaintNet graph conversion.
+    subprocess.run(
+        [str(PYTHON), "-I", "-m", "pip", "install", "onnx==1.23.2"],
+        check=True,
+    )
+    import fetch_models
+
+    fetch_models.fetch_all(print)
     return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), "--check"])
 
 
@@ -90,6 +98,16 @@ def diagnostics(v):
             raise RuntimeError(f"{name} 推理自检失败")
         print(f"{name} {net.backend} inference: OK")
         del net, pred
+    if tracknet.INPAINT_MODEL.is_file():
+        run = tracknet.inpaint_net()
+        if run is None:
+            raise RuntimeError("InpaintNet 自检失败")
+        out = run(v.np.zeros((1, 3, 16), dtype=v.np.float32))
+        if out.shape[:2] != (1, 2) or not v.np.isfinite(out).all():
+            raise RuntimeError("InpaintNet 推理自检失败")
+        print("InpaintNet (轨迹补全) inference: OK")
+    else:
+        print("InpaintNet: not installed (optional)")
     return 0
 
 

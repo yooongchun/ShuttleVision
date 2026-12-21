@@ -1,6 +1,9 @@
 """TrackNetV3 ONNX inference on the same time base as vision.detect."""
 
+import hashlib
 import math
+import os
+import sys
 import time
 from inference import progress
 import media
@@ -10,6 +13,11 @@ from vision import cv, np, nframes, pace
 MODEL = v.MODELS / "tracknet3_cpu.onnx"
 DIGEST = "402e5bff413ec48538eef1d8bb9ef80458756bc6a81ec006ce6f5f8bd716e3eb"
 W, H, N = 512, 288, 8
+# InpaintNet (TrackNetV3 trajectory rectification) fills short detection dropouts.
+INPAINT_MODEL = v.MODELS / "inpaintnet_cpu.onnx"
+INPAINT_SHA = v.MODELS / "inpaintnet.sha256"
+INPAINT_SCORE = 0.4
+COOR_TH = 50.0 / math.sqrt(H * H + W * W)  # TrackNetV3 normalized "invisible" cutoff
 
 
 def rgb(frame):
@@ -213,6 +221,131 @@ def new_tracks(raw, cuts, fps):
     return good
 
 
+def inpaint_net():
+    """Load the InpaintNet ONNX via ONNX Runtime.
+
+    The graph is built from Conv1d layers, which OpenCV DNN does not import, so
+    this deliberately avoids ``load_net`` and its OpenCV fallback. Returns a
+    callable ``seq -> rectified`` or ``None`` when the model is missing or fails
+    its integrity check.
+    """
+    if not INPAINT_MODEL.is_file():
+        return None
+    if INPAINT_SHA.is_file():
+        expected = INPAINT_SHA.read_text(encoding="ascii").strip().split()[0]
+        if hashlib.sha256(INPAINT_MODEL.read_bytes()).hexdigest() != expected:
+            print("InpaintNet 权重校验失败，已跳过轨迹补全", file=sys.stderr)
+            return None
+    try:
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = min(4, os.cpu_count() or 2)
+        session = ort.InferenceSession(
+            str(INPAINT_MODEL), opts, providers=["CPUExecutionProvider"]
+        )
+        key = session.get_inputs()[0].name
+        return lambda x: session.run(None, {key: x})[0]
+    except Exception as exc:
+        print(f"InpaintNet 不可用，已跳过轨迹补全: {exc}", file=sys.stderr)
+        return None
+
+
+def _segments(n, cuts):
+    """Maximal runs of non-cut frames as [start, stop) pairs.
+
+    Cut frames break the trajectory, so a dropout is never bridged across a
+    scene change.
+    """
+    blocked = {int(c) for c in cuts}
+    segs = []
+    lo = 0
+    for f in range(n + 1):
+        if f == n or f in blocked:
+            if f > lo:
+                segs.append((lo, f))
+            lo = f + 1
+    return segs
+
+
+def _inpaint_mask(y, vis, th_h, max_gap=None):
+    """Mark disappearance runs that reappear in-frame (TrackNetV3 mask logic).
+
+    ``max_gap`` caps the length of a recoverable dropout, so a shuttle that is
+    gone for a long stretch (out of the camera, between plays) is never bridged.
+    """
+    n = len(vis)
+    mask = np.zeros(n, np.float32)
+    i = j = 0
+    while j < n:
+        while i < n - 1 and vis[i] == 1:
+            i += 1
+        j = i
+        while j < n - 1 and vis[j] == 0:
+            j += 1
+        if j == i:
+            break
+        if max_gap is not None and j - i > max_gap:
+            i = j
+            continue
+        if i == 0 and y[j] > th_h:
+            mask[:j] = 1
+        elif i > 1 and y[i - 1] > th_h and y[j] > th_h:
+            mask[i:j] = 1
+        i = j
+    return mask
+
+
+def rectify(raw, height, fps, cuts=()):
+    """Fill short TrackNet dropouts with InpaintNet and return the augmented raw.
+
+    Frames whose best peak falls below the acceptance score (0.25) count as
+    invisible. Gaps that reappear in-frame are rectified by InpaintNet and
+    re-inserted as synthetic peaks so ``new_tracks`` can bridge them. Returns
+    ``(raw, filled)``; the input list is left untouched and ``filled`` is 0 when
+    InpaintNet is unavailable or nothing needs filling.
+    """
+    run = inpaint_net()
+    if run is None:
+        return raw, 0
+    n = len(raw)
+    coords = np.zeros((n, 2), np.float32)
+    vis = np.zeros(n, np.int8)
+    for f, options in enumerate(raw):
+        if options and options[0][0] >= 0.25:
+            coords[f] = options[0][1:3]
+            vis[f] = 1
+    th_h = height * 0.05
+    max_gap = nframes(12, fps)
+    mask = np.zeros(n, np.float32)
+    for lo, hi in _segments(n, cuts):
+        mask[lo:hi] = _inpaint_mask(coords[lo:hi, 1], vis[lo:hi], th_h, max_gap)
+    if not mask.any():
+        return raw, 0
+    scale = np.array([1280.0, float(height)], np.float32)
+    seq = np.empty((1, 3, n), np.float32)
+    seq[0, 0] = coords[:, 0] / scale[0]
+    seq[0, 1] = coords[:, 1] / scale[1]
+    seq[0, 2] = mask
+    try:
+        out = run(seq)  # (1, 2, n), sigmoid-normalized
+    except Exception as exc:
+        print(f"InpaintNet 推理失败，已跳过轨迹补全: {exc}", file=sys.stderr)
+        return raw, 0
+    rect = np.stack([out[0, 0], out[0, 1]], axis=1)
+    rect = rect * mask[:, None] + coords / scale * (1.0 - mask[:, None])
+    rect[(rect[:, 0] < COOR_TH) & (rect[:, 1] < COOR_TH)] = 0.0
+    rect *= scale
+    filled = 0
+    result = list(raw)
+    for f in range(n):
+        if mask[f] and not vis[f] and rect[f, 0] > 0 and rect[f, 1] > 0:
+            peak = [INPAINT_SCORE, round(float(rect[f, 0]), 1), round(float(rect[f, 1]), 1)]
+            result[f] = [peak, *result[f]]
+            filled += 1
+    return result, filled
+
+
 def _refine_at(cap, scale, model, classic, f):
     if f not in model or f in classic:
         return
@@ -365,6 +498,7 @@ def combine(info, pred, path):
         local_cuts = sorted(c - offset for c in cuts if offset <= c < offset + len(raw))
     else:
         local_cuts = cuts
+    raw, inpainted = rectify(raw, info["height"], info["fps"], local_cuts)
     tracks = new_tracks(raw, local_cuts, info["fps"])
     if offset:
         model = {f + offset: [f + offset, *row[1:]] for f, row in tracks.items()}
@@ -418,6 +552,7 @@ def combine(info, pred, path):
             "counts": counts,
             "baseFrames": len(base),
             "modelFrames": len(model),
+            "inpainted": inpainted,
             "sources": evidence,
         },
         baseline=base,

@@ -4,7 +4,7 @@
 
 ## 三平台快速开始
 
-使用 64 位 Python 3.10–3.14（推荐 3.12）、支持 H.264/AAC 的浏览器和可写的项目目录。首次执行 `--setup` 创建项目独立的 `.venv`，安装依赖并自动自检；不会安装系统软件或自动下载 AI 权重。安装需要网络或本地 pip 包源。之后日常分析可离线运行。
+使用 64 位 Python 3.10–3.14（推荐 3.12）、支持 H.264/AAC 的浏览器和可写的项目目录。首次执行 `--setup` 创建项目独立的 `.venv`，安装依赖、下载并转换可选模型（TrackNetV3、YOLOv8n-Pose，以及可用时的轨迹补全 InpaintNet），然后自动自检；不会安装系统软件。安装需要网络或本地 pip 包源。之后日常分析可离线运行。
 
 | 平台 | 首次安装（在仓库目录中） | 日常启动 | 环境自检 |
 | --- | --- | --- | --- |
@@ -49,22 +49,37 @@
 
 ## 可选模型
 
-请先核对对应模型的许可条款。首次使用手动创建对应目录，配置完运行 `--check` 验证。下面命令里的 `python` 指项目的 `.venv/bin/python`（Windows 为 `.venv\Scripts\python.exe`）。若已有 Windows 版的模型文件，可直接复制，不需要再次转换。模型加载前校验 SHA-256；不要用其他权重覆盖同名文件。
+请先核对对应模型的许可条款。`--setup` 会自动下载并转换下面的模型（网络失败时会跳过并提示，不影响启动；之后可离线重跑）。下面命令里的 `python` 指项目的 `.venv/bin/python`（Windows 为 `.venv\Scripts\python.exe`）。若已有模型文件，可直接复制到对应目录，不需要再次转换。模型加载前校验 SHA-256；不要用其他权重覆盖同名文件。
 
 ### TrackNetV3
 
-从 [ONNX 模型仓库的固定版本](https://huggingface.co/jinergenkai/badminton-analysis-web/tree/515201bcb68baa2ad76bbcf0c1aed59908b8e916) 下载 `tracknet3_fp16.onnx`，放在 `models/source/`。使用虚拟环境的 Python 转换为 OpenCV CPU 兼容图：
+`--setup` 从 [ONNX 模型仓库的固定版本](https://huggingface.co/jinergenkai/badminton-analysis-web/tree/515201bcb68baa2ad76bbcf0c1aed59908b8e916) 下载 `tracknet3_fp16.onnx` 到 `models/source/`，并转换为 OpenCV CPU 兼容图 `models/tracknet3_cpu.onnx`。手动等价步骤：
 
 ```sh
 python -m pip install onnx==1.23.2
 python -I prepare_model.py models/source/tracknet3_fp16.onnx
 ```
 
-生成 `models/tracknet3_cpu.onnx` 后刷新页面。参考 [TrackNetV3 原项目](https://github.com/qaz812345/TrackNetV3)。此转换版每次处理 8 帧，使用中值背景、RGB 归一化和零通道填充。未使用 InpaintNet。模型和运动检测互补，候选帧数不是准确率。
+参考 [TrackNetV3 原项目](https://github.com/qaz812345/TrackNetV3)。此转换版每次处理 8 帧，使用中值背景、RGB 归一化和零通道填充。模型和运动检测互补，候选帧数不是准确率。
+
+### InpaintNet（轨迹补全）
+
+TrackNetV3 的第二个模块，一个作用在轨迹坐标序列上的 1D 卷积网络，专门回填预测轨迹中短时丢失（遮挡、运动模糊）的帧，可减少球的漏识别。安装后 `--check` 会自检，识别时自动在 `combine` 前对低置信度空隙做补全。
+
+InpaintNet 官方只发布 PyTorch 检查点（Google Drive），需要本地转换：
+
+```sh
+python -m pip install torch onnx==1.23.2
+# 从 https://drive.google.com/file/d/1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA 下载
+# TrackNetV3_ckpts.zip 并解压得到 InpaintNet_best.pt，或直接让 --setup 尝试下载
+python -I prepare_inpaint.py path/to/InpaintNet_best.pt
+```
+
+生成 `models/inpaintnet_cpu.onnx` 与 `models/inpaintnet.sha256`（运行时校验用）。因依赖 `torch` 体积较大，`--setup` 仅在虚拟环境已装 `torch` 时自动转换，否则跳过并提示手动完成。该图用 1D 卷积，仅通过 ONNX Runtime / OpenVINO 运行，不使用 OpenCV DNN。
 
 ### YOLOv8n-Pose
 
-从 [Xenova/yolov8n-pose](https://huggingface.co/Xenova/yolov8n-pose/tree/main/onnx) 下载 `onnx/model.onnx` 至 `models/yolov8n-pose/model.onnx`。模型元数据标注 [AGPL-3.0](https://ultralytics.com/license)。支持单打和实验性的四人双打追踪。
+`--setup` 从 [Xenova/yolov8n-pose](https://huggingface.co/Xenova/yolov8n-pose/tree/main/onnx) 下载 `onnx/model.onnx` 至 `models/yolov8n-pose/model.onnx`。模型元数据标注 [AGPL-3.0](https://ultralytics.com/license)。支持单打和实验性的四人双打追踪。
 
 ## 训练复盘与增强分析
 
@@ -80,8 +95,9 @@ python -I prepare_model.py models/source/tracknet3_fp16.onnx
 | `workflow.py` / `web/workflow.js` | 项目步骤、选区、球员身份与旧记录兼容 |
 | `web/selection.js` / `web/selection.css` | 回合卡片、时长筛选和时间轴校正 |
 | `selected_inference.py` | 按选区执行精细推理与缓存 |
+| `fetch_models.py` / `launch.py` | 首次安装、可选模型下载与自检 |
 | `vision.py` | 转码、运动检测、回合切分、标定与三维拟合 |
-| `tracknet.py` / `prepare_model.py` | 模型推理、融合及 ONNX 图转换 |
+| `tracknet.py` / `prepare_model.py` / `prepare_inpaint.py` | 模型推理、融合及 ONNX 图转换 |
 | `players.py` | 运动员追踪、姿态与挥拍估计 |
 | `annotated.py` | 带标记的回放视频编码 |
 | `web/` | 原生 HTML、CSS、JavaScript 和 Canvas，无构建步骤 |
