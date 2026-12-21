@@ -451,6 +451,7 @@ function draw(f, r) {
   };
   drawPaths2D(c, f, r);
   drawPlayers2D(c, f);
+  drawTrailHeat2D(c, f, r);
   if (active('tail')) {
     let prev = null;
     const tail = shuttleTail();
