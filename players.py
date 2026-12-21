@@ -131,6 +131,61 @@ def infer(path, report, region=None, zoom_only=False, *, fps):
     return dict(frames=out, seconds=round(time.monotonic() - start, 2), backend=net.backend)
 
 
+def infer_range(path, report, region, start, stop, *, fps, net=None):
+    """Infer only absolute frames [start, stop) from the replay.
+
+    Seeks directly to ``start`` rather than decoding the whole match. Each
+    returned frame index corresponds to absolute frame ``start + k``.
+    """
+    if net is None:
+        net = v.load_net(MODEL, SHA)
+    cap = v.capture(path)
+    old = cv.getNumThreads()
+    began = time.monotonic()
+    out = []
+    total = max(1, int(stop) - int(start))
+    limit = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+    total = min(total, max(0, limit - int(start)))
+    if total <= 0:
+        cap.release()
+        cv.setNumThreads(old)
+        raise ValueError("姿态分段超出视频范围")
+    try:
+        cv.setNumThreads(4)
+        at = 0
+        if start > 0:
+            cap.set(cv.CAP_PROP_POS_FRAMES, int(start))
+            at = int(round(cap.get(cv.CAP_PROP_POS_FRAMES)))
+            if at > int(start):
+                raise ValueError("回放定位不准确")
+        while at < int(start) and cap.grab():
+            at += 1
+        while len(out) < total:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            people = detect(net, frame)
+            out.append(people + zoom_detect(net, frame, region))
+            if len(out) % nframes(24, fps) == 0 or len(out) == total:
+                report(
+                    3 + int(83 * len(out) / total),
+                    "姿态 · " + progress(net, began, len(out), total),
+                )
+    finally:
+        cap.release()
+        cv.setNumThreads(old)
+    if len(out) != total:
+        raise ValueError("姿态分段读取不完整")
+    real_stop = int(start) + total
+    return dict(
+        frames=out,
+        start=int(start),
+        stop=real_stop,
+        seconds=round(time.monotonic() - began, 2),
+        backend=net.backend,
+    )
+
+
 def project(H, z, x, y, h=0):
     p = H @ [x, y, 1] + h * z
     return p[:2] / p[2]
@@ -166,7 +221,7 @@ def candidates(info, people, H, z):
         yield rank, np.array([x, y]), j, torso, unit, np.array(extra[0], float) if extra else None
 
 
-def associate(info, frames, H, z):
+def associate(info, frames, H, z, offset=0):
     from scipy.optimize import linear_sum_assignment
 
     fps = info["fps"]
@@ -175,7 +230,8 @@ def associate(info, frames, H, z):
     cuts = set(info["cuts"])
     memory = {}
     colours = {}
-    for f, people in enumerate(frames):
+    for index, people in enumerate(frames):
+        f = index + offset
         if f in cuts:
             memory.clear()
             continue
@@ -434,8 +490,11 @@ def build(info, raw, report):
 
     mats = cam.matrices(info)
 
+    offset = int(raw.get("start", 0))
+
     def detections():
-        for f, people in enumerate(raw["frames"]):
+        for index, people in enumerate(raw["frames"]):
+            f = index + offset
             if mats is None:
                 yield people
                 continue
@@ -447,7 +506,7 @@ def build(info, raw, report):
                 norm.append([score, np.array(box) / scale, j, *more])
             yield norm
 
-    tracks = associate(info, detections(), H, z)
+    tracks = associate(info, detections(), H, z, offset=offset)
     info = cam.stable(info)
     cuts = set(info["cuts"])
     for track in tracks:

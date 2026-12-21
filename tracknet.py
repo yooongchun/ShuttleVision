@@ -1,5 +1,6 @@
 """TrackNetV3 ONNX inference on the same time base as vision.detect."""
 
+import math
 import time
 from inference import progress
 import vision as v
@@ -51,6 +52,19 @@ def peaks(heat, height):
     return result
 
 
+def _read_images(cap, start, stop):
+    """Decode absolute frames [start, stop) without decoding earlier frames."""
+    if start > 0:
+        cap.set(cv.CAP_PROP_POS_FRAMES, int(start))
+    images = []
+    for _ in range(int(stop) - int(start)):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        images.append(rgb(frame))
+    return images
+
+
 def infer(path, height, report):
     started = time.monotonic()
     net = v.load_net(MODEL, DIGEST)
@@ -90,6 +104,69 @@ def infer(path, height, report):
     if len(out) != n:
         raise ValueError("TrackNet 视频读取不完整")
     return {"raw": out, "seconds": round(time.monotonic() - started, 2), "backend": net.backend}
+
+
+def infer_ranges(path, height, report, ranges, on_result=None):
+    """Run TrackNet on absolute frame ranges [start, stop) only.
+
+    Ranges must start on the 8-frame grid so every window matches whole-video
+    inference; ``stop`` is clamped to the available frame count. Returns one
+    result dict per range: ``{raw, start, stop, seconds, backend}`` where
+    ``raw[k]`` belongs to absolute frame ``start + k``.
+    """
+    ranges = [(int(a), int(b)) for a, b in ranges if int(b) > int(a)]
+    if not ranges:
+        return []
+    started = time.monotonic()
+    net = v.load_net(MODEL, DIGEST)
+    bg = background(path)
+    old = cv.getNumThreads()
+    buf = np.zeros((1, 32, H, W), np.float32)
+    buf[0, :3] = bg / 255.0
+    results = []
+    total = sum(b - a for a, b in ranges)
+    done = 0
+    cap = v.capture(path)
+    try:
+        cv.setNumThreads(6)
+        n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+        for start, stop in ranges:
+            if start % N:
+                raise ValueError("TrackNet 分段起点未对齐 8 帧")
+            stop = min(stop, n)
+            if stop <= start:
+                raise ValueError("TrackNet 分段超出视频范围")
+            t0 = time.monotonic()
+            cap.set(cv.CAP_PROP_POS_FRAMES, start)
+            raw = []
+            # Decode one model window at a time. Adjacent rallies may form a long run.
+            for f in range(start, stop, N):
+                take = min(N, stop - f)
+                for j in range(N):
+                    if j < take:
+                        ok, frame = cap.read()
+                        if not ok:
+                            raise ValueError("TrackNet 分段读取不完整")
+                        image = rgb(frame) / 255.0
+                    buf[0, 3 + j * 3 : 6 + j * 3] = image
+                net.setInput(buf)
+                heat = net.forward()
+                if heat.shape != (1, N, H, W):
+                    raise ValueError("TrackNet 热图维度异常")
+                raw.extend(peaks(h, height) for h in heat[0, :take])
+                done += take
+                if report and (done % 32 == 0 or f + take == stop):
+                    report(5 + int(80 * done / total),
+                           "TrackNetV3 · " + progress(net, started, done, total))
+            result = dict(raw=raw, start=start, stop=stop,
+                          seconds=round(time.monotonic() - t0, 2), backend=net.backend)
+            results.append(result)
+            if on_result:
+                on_result(result)
+    finally:
+        cap.release()
+        cv.setNumThreads(old)
+    return results
 
 
 def new_tracks(raw, cuts, fps):
@@ -144,6 +221,37 @@ def new_tracks(raw, cuts, fps):
     return good
 
 
+def _refine_at(cap, scale, model, classic, f):
+    if f not in model or f in classic:
+        return
+    ok, bgr = cap.retrieve()
+    if not ok:
+        return
+    _, x, y, k, s = model[f]
+    left = max(0, round((x - 43) * scale))
+    top = max(0, round((y - 26) * scale))
+    crop = bgr[top : round((y + 26) * scale), left : round((x + 43) * scale)]
+    if crop.size == 0:
+        return
+    gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
+    mask = np.uint8(gray > np.median(gray) + 30)
+    _, _, stats, centers = cv.connectedComponentsWithStats(mask)
+    choices = []
+    for (u, w, dx, dy, size), (a, b) in zip(stats[1:], centers[1:]):
+        if u == 0 or w == 0 or u + dx >= gray.shape[1] or w + dy >= gray.shape[0]:
+            continue
+        if not 8 <= size / scale**2 <= 325 or min(dx, dy) < 2:
+            continue
+        a = (left + a) / scale
+        b = (top + b) / scale
+        d = np.hypot(a - x, b - y)
+        if d < min(16, 4 + max(dx, dy) / scale * 0.35):
+            choices.append((d, a, b))
+    if len(choices) == 1:
+        _, a, b = choices[0]
+        model[f][1:3] = [round(a, 1), round(b, 1)]
+
+
 def refine(path, model, classic):
     """Refine moving streaks in the replay, not the 512x288 heatmap."""
     cap = v.capture(path)
@@ -154,32 +262,55 @@ def refine(path, model, classic):
                 break
             if f not in model or f in classic:
                 continue
-            _, x, y, k, s = model[f]
-            ok, bgr = cap.retrieve()
-            if not ok:
-                continue
-            left = max(0, round((x - 43) * scale))
-            top = max(0, round((y - 26) * scale))
-            crop = bgr[top : round((y + 26) * scale), left : round((x + 43) * scale)]
-            if crop.size == 0:
-                continue
-            gray = cv.cvtColor(crop, cv.COLOR_BGR2GRAY)
-            mask = np.uint8(gray > np.median(gray) + 30)
-            _, _, stats, centers = cv.connectedComponentsWithStats(mask)
-            choices = []
-            for (u, w, dx, dy, size), (a, b) in zip(stats[1:], centers[1:]):
-                if u == 0 or w == 0 or u + dx >= gray.shape[1] or w + dy >= gray.shape[0]:
+            _refine_at(cap, scale, model, classic, f)
+    finally:
+        cap.release()
+
+
+def refine_frames(path, model, classic, frames=None):
+    """Refine only model frames in the requested absolute frame range.
+
+    Seeks per contiguous run of model frames and verifies the decoded frame
+    number against its requested absolute index; a container whose seek is
+    approximate falls back to exact decoding from an earlier keyframe only for
+    the affected runs.
+    """
+    wanted = sorted(
+        f for f in set(int(x) for x in (model if frames is None else frames))
+        if f in model and f not in classic
+    )
+    if not wanted:
+        return
+    cap = v.capture(path)
+    scale = cap.get(cv.CAP_PROP_FRAME_WIDTH) / 1280
+    limit = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+    try:
+        runs = []
+        for f in wanted:
+            if runs and f == runs[-1][1] + 1:
+                runs[-1] = (runs[-1][0], f)
+            else:
+                runs.append((f, f))
+        for lo, hi in runs:
+            if lo >= limit:
+                break
+            cap.set(cv.CAP_PROP_POS_FRAMES, lo)
+            at = int(round(cap.get(cv.CAP_PROP_POS_FRAMES)))
+            if at > lo:
+                # Overshoot after an inexact seek: restart a little earlier and
+                # grab forward so every frame stays aligned to its absolute index.
+                origin = max(0, lo - 24)
+                cap.set(cv.CAP_PROP_POS_FRAMES, origin)
+                at = int(round(cap.get(cv.CAP_PROP_POS_FRAMES)))
+                if at > lo:
                     continue
-                if not 8 <= size / scale**2 <= 325 or min(dx, dy) < 2:
-                    continue
-                a = (left + a) / scale
-                b = (top + b) / scale
-                d = np.hypot(a - x, b - y)
-                if d < min(16, 4 + max(dx, dy) / scale * 0.35):
-                    choices.append((d, a, b))
-            if len(choices) == 1:
-                _, a, b = choices[0]
-                model[f][1:3] = [round(a, 1), round(b, 1)]
+            f = max(0, at)
+            while f <= hi:
+                if not cap.grab():
+                    break
+                if f >= lo:
+                    _refine_at(cap, scale, model, classic, f)
+                f += 1
     finally:
         cap.release()
 
@@ -209,15 +340,35 @@ def bounce_candidates(info):
 def combine(info, pred, path):
     """Only use motion coordinates when both detectors agree, or as fallback.
     Track IDs are kept independent; never draw a line through unrelated points.
+
+    ``pred`` may include ``start``, the absolute frame number of ``pred['raw'][0]``.
+    In that case cuts are aligned to the local raw timeline, track frames are
+    shifted back to absolute numbers and refinement seeks only to model frames
+    instead of scanning from frame zero. Without ``start`` the behaviour is
+    unchanged from whole-match inference.
     """
     raw = pred["raw"]
-    model = new_tracks(raw, info["cuts"], info["fps"])
-    base = info["points"]
+    offset = int(pred.get("start", 0))
+    base = list(info["points"])
+    cuts = info["cuts"]
+    if offset:
+        local_cuts = sorted(c - offset for c in cuts if offset <= c < offset + len(raw))
+    else:
+        local_cuts = cuts
+    tracks = new_tracks(raw, local_cuts, info["fps"])
+    if offset:
+        model = {f + offset: [f + offset, *row[1:]] for f, row in tracks.items()}
+    else:
+        model = tracks
     classic = {p[0]: p for p in base}
+    if offset or pred.get("selected_frames") is not None:
+        # Selected-rally path: refine only model frames in the inferred window.
+        refine_frames(path, model, classic, pred.get("selected_frames"))
+    else:
+        refine(path, model, classic)
     points = []
     evidence = []
     counts = {"agreement": 0, "model": 0, "motion": 0}
-    refine(path, model, classic)
     group = -1
     last = None
     for f in sorted(model.keys() | classic.keys()):

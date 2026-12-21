@@ -10,13 +10,15 @@ import argparse
 import uuid
 import traceback
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vision as v
 import camera
-import scoring
+import workflow
+import tracknet
+import players
 from runtime_paths import sha256_file
 
 WEB = v.ROOT / "web"
@@ -24,39 +26,101 @@ QUALITY_LABEL = {"original": "原画质", "compact": "压缩画质"}
 PORT = 8765
 HOST = f"127.0.0.1:{PORT}"
 status = {}
+active_jobs = {}
+job_lock = threading.Lock()
 lock = threading.Lock()
+thumb_slots = threading.Semaphore(2)
 
 
 def load(d):
     # Scoring inference is recomputed on read, so manual winners stay untouched.
-    return v.review(json.loads((d / "analysis.json").read_text(encoding="utf8")))
+    info = json.loads((d / "analysis.json").read_text(encoding="utf8"))
+    return v.review(workflow.prepare(info, has_pose=(d / "players.json").is_file()))
 
 
-import tracknet
-import players
-import shutil
+def load_pose(d, info):
+    file = d / "players.json"
+    if not file.is_file():
+        return None
+    return workflow.identify(info, json.loads(file.read_text(encoding="utf8")))
 
 
-def analyse_players(d, job):
+def reconstruct_selected(info, corners):
+    if not corners:
+        return []
+    rows = workflow.chosen(info)
+    points = []
+    i = 0
+    for p in info["points"]:
+        while i < len(rows) and p[0] >= round(rows[i]["end"] * info["fps"]):
+            i += 1
+        if i == len(rows):
+            break
+        if p[0] >= round(rows[i]["start"] * info["fps"]):
+            points.append(p)
+    return v.reconstruct({**info, "points": points}, corners)
+
+
+def analyse_selected(d, job, kind, force):
     def report(p, text):
-        status[job] = dict(percent=p, text=text)
+        status[job] = dict(percent=min(99, p), text=text)
 
     try:
         with lock:
-            a = load(d)
-            if not a["corners"]:
-                raise ValueError("请先标定场地")
-            report(2, "加载运动员姿态模型")
-            raw = players.infer(d / "video.mp4", report, players.far_region(a), fps=a["fps"])
-            out = players.build(a, raw, report)
-            v.save(d / "players.json", out)
-            report(100, "姿态分析完成")
+            info = load(d)
+            selected = workflow.active(info)["rallies"]
+            if not info["workflow"]["confirmed"]:
+                raise ValueError("请先确认回合")
+            if force and not any(r["uid"] == force for r in selected):
+                raise ValueError("请先选择待重算回合")
+            processed = {r["uid"] for r in selected}
+            if kind == "opencv":
+                if "baseline" in info:
+                    info["points"] = info.pop("baseline")
+                    info.pop("bounces", None)
+                    info.pop("tracking", None)
+                    info["engine"] = "opencv"
+                    info["workflow"]["coverage"].pop("tracknet", None)
+                report(60, "复用导入时的球影，拟合已选球路")
+                info["xyz"] = reconstruct_selected(info, info["corners"])
+            else:
+                import selected_inference
+
+                info, pose = selected_inference.run(d, info, kind, report, [force] if force else [])
+                if pose is not None:
+                    processed = set(pose["selected"])
+                    file = d / "players.json"
+                    if file.is_file() and len(processed) < len(info["rallies"]):
+                        previous = json.loads(file.read_text(encoding="utf8"))
+                        pose = workflow.merge_pose(info, previous, pose)
+                    v.save(file, pose)
+                else:
+                    processed = set(info["tracking"]["selected"])
+                    report(91, "拟合已选回合三维轨迹")
+                    info["xyz"] = reconstruct_selected(info, info["corners"])
+                    for r in info["rallies"]:
+                        if r["uid"] not in processed or r["verified"] or r.get("manualLand"):
+                            continue
+                        first = max(r["start"], r["end"] - 1.6) * info["fps"]
+                        last = r["end"] * info["fps"]
+                        bounce = next((q for q in reversed(info["bounces"]) if first <= q[0] <= last), None)
+                        if bounce:
+                            r["land"] = bounce[:3]
+            coverage = info["workflow"]["coverage"]
+            coverage.setdefault(kind, {}).update({
+                r["uid"]: [r["start"], r["end"]] for r in info["rallies"] if r["uid"] in processed
+            })
+            v.save(d / "analysis.json", v.review(info))
+            status[job] = dict(percent=100, text="分析完成")
     except Exception as e:
         traceback.print_exc()
-        report(-1, "姿态分析失败：" + str(e)[:140])
+        status[job] = dict(percent=-1, text="分析失败：" + str(e)[:160])
+    finally:
+        with job_lock:
+            active_jobs.pop(d.name, None)
 
 
-def analyse(d, name, engine="opencv", source=None, quality="compact"):
+def analyse(d, name, quality="compact"):
     src = d / "input.mp4"
     dest = d / "video.mp4"
 
@@ -65,43 +129,17 @@ def analyse(d, name, engine="opencv", source=None, quality="compact"):
 
     try:
         with lock:
-            if source:
-                report(4, "保留原记录，复制回放和手工标注")
-                out = load(source)
-                if out.get("baseline") is not None:
-                    out["points"] = out.pop("baseline")
-                shutil.copyfile(source / "video.mp4", dest)
-            else:
-                fps = v.source_fps(src)
-                report(2, f"生成{QUALITY_LABEL[quality]}回放副本 · {fps:g} fps")
-                sha = sha256_file(src)
-                v.normalize(src, dest, fps, quality)
-                report(23, "检测运动目标")
-                progress = (
-                    (lambda n, text: report(23 + (n - 23) // 7, text))
-                    if engine == "tracknet"
-                    else report
-                )
-                out = v.detect(dest, progress)
-            if engine == "tracknet":
-                report(33, "加载 TrackNetV3 · 检查可用推理设备")
-                tracknet.combine(out, tracknet.infer(dest, out["height"], report), dest)
-            if source:
-                report(91, "重新拟合三维轨迹")
-                out["xyz"] = v.reconstruct(out, out["corners"]) if out["corners"] else []
-                out["name"] = "TrackNetV3 · " + out["name"].removeprefix("TrackNetV3 · ")
-            else:
-                label = "TrackNetV3 · " + name if engine == "tracknet" else name
-                out = v.finish(out, label, sha, report, quality)
-            v.save(d / "analysis.json", out)
-            report(100, "分析完成")
+            fps = v.source_fps(src)
+            report(2, f"生成{QUALITY_LABEL[quality]}回放副本 · {fps:g} fps")
+            sha = sha256_file(src)
+            v.normalize(src, dest, fps, quality)
+            report(23, "扫描运动目标和击球声")
+            out = v.finish(v.detect(dest, report), name, sha, report, quality)
+            v.save(d / "analysis.json", workflow.prepare(out, new=True))
+            report(100, "回合识别完成")
     except Exception:
         traceback.print_exc()
-        report(
-            -1,
-            "分析失败，请检查启动窗口日志。"
-            + ("可改用 OpenCV 快速模式。" if engine == "tracknet" else "请检查视频和可用空间。"),
-        )
+        report(-1, "回合识别失败，请检查视频和可用空间。")
     finally:
         src.unlink(missing_ok=True)
 
@@ -127,23 +165,20 @@ def edit(d, patch):
         a["camera"] = camera.follow(d / "video.mp4", a, reference) if compensate and corners else []
         if compensate and corners and len(a["camera"]) < a["duration"] * 1.5:
             raise ValueError("背景特征不足，无法补偿镜头，请分段或关闭补偿")
-        a["xyz"] = v.reconstruct(a, corners) if corners else []
+        a["xyz"] = reconstruct_selected(a, corners)
+        a["workflow"]["coverage"].pop("pose", None)
         a["corners"] = corners
     rows = patch["rallies"]
-    last = 0
-    if not 0 < len(rows) <= 5000:
-        raise ValueError("至少保留一个回合")
-    for r in rows:
-        if (
-            not last <= r["start"] < r["end"] <= a["duration"] + 0.001
-            or r["end"] - r["start"] < 0.1
-        ):
-            raise ValueError("回合不能重叠，且长度须大于 0.1 秒")
-        last = r["end"]
-        if r["winner"] not in ("A", "B", "-", "?", ""):
-            raise ValueError("无效得分方")
-        if r["land"] and (len(r["land"]) != 3 or not r["start"] <= r["land"][0] / a["fps"] <= last):
-            raise ValueError("落点时间超出回合")
+    if [(r["uid"], r["start"], r["end"], r["selected"]) for r in rows] != [
+        (r["uid"], r["start"], r["end"], r["selected"]) for r in a["rallies"]
+    ]:
+        raise ValueError("请在回合筛选页修改区间，或刷新后重试")
+    if bool(patch["doubles"]) != a["doubles"]:
+        a["workflow"]["coverage"].pop("pose", None)
+        a["workflow"]["focus"] = None
+        for r in rows:
+            r.pop("identity", None)
+    workflow.validate_rows({**a, "doubles": bool(patch["doubles"])}, rows)
     if len(patch["initial"]) != 2 or not all(
         type(x) == int and 0 <= x <= 999 for x in patch["initial"]
     ):
@@ -158,8 +193,13 @@ def edit(d, patch):
     return a
 
 
-def export(d, overlay=False, selection=None):
-    a = load(d)
+def export(d, overlay=False, selection=None, selected_only=False, layers=None):
+    info = load(d)
+    a = workflow.active(info) if selected_only or selection is not None else info
+    if layers is not None:
+        if not isinstance(layers, list) or not set(layers) <= {"ball", "paths", "retain", "bones", "cards", "score"}:
+            raise ValueError("请选择有效的叠加内容")
+        a["layers"] = layers
     quality = v.QUALITY[a.get("quality", "compact")]
     clips = []
     src = d / "video.mp4"
@@ -187,7 +227,7 @@ def export(d, overlay=False, selection=None):
             if pose_file.is_file():
                 from analysis import analyse as summarise
 
-                pose = json.loads(pose_file.read_text(encoding="utf8"))
+                pose = load_pose(d, info)
                 report = summarise(a, pose)
                 # report["players"] is 0 when the pose no longer matches the calibration.
                 if report["players"]:
@@ -202,17 +242,17 @@ def export(d, overlay=False, selection=None):
                         key=lambda q: q[0],
                     )
             encode(d / "video.mp4", src, a, launches, tracks, floors, quality["overlay"])
-        for i, r in enumerate(a["rallies"]):
+        for i, (start, end) in enumerate(workflow.clips(a, a["rallies"])):
             name = d / f"part{i}.mp4"
             clips.append(name)
             v.ff(
                 [
                     "-ss",
-                    r["start"],
+                    start,
                     "-i",
                     src,
                     "-t",
-                    r["end"] - r["start"],
+                    end - start,
                     "-c:v",
                     "libx264",
                     "-threads",
@@ -351,6 +391,10 @@ class Handler(BaseHTTPRequestHandler):
                 "/app.js",
                 "/court.js",
                 "/players.js",
+                "/footheat.js",
+                "/workflow.js",
+                "/selection.js",
+                "/selection.css",
                 "/insights.js",
                 "/insights.css",
                 "/app.css",
@@ -362,8 +406,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 library = []
                 for file in files:
-                    record = load(file.parent)
-                    timeline = scoring.timeline(record)
+                    record = workflow.prepare(json.loads(file.read_text(encoding="utf8")))
+                    timeline = record.get("timeline", []) if record["workflow"]["scoring"] else []
                     library.append(
                         dict(
                             id=file.parent.name,
@@ -371,7 +415,8 @@ class Handler(BaseHTTPRequestHandler):
                             sha=record.get("sha"),
                             doubles=record.get("doubles"),
                             duration=record["duration"],
-                            count=len(timeline),
+                            count=len(record["rallies"]),
+                            step=record["workflow"]["step"],
                             score=timeline[-1]["after"] if timeline else None,
                         )
                     )
@@ -382,14 +427,9 @@ class Handler(BaseHTTPRequestHandler):
                     {"tracknet": tracknet.MODEL.is_file(), "pose": players.MODEL.is_file()}
                 )
             if path == "/upload" and post:
-                engine = self.headers.get("X-Engine", "opencv")
                 quality = self.headers.get("X-Quality", "compact")
-                if engine not in ("tracknet", "opencv"):
-                    raise ValueError("未知分析模式")
                 if quality not in v.QUALITY:
                     raise ValueError("未知画质选项")
-                if engine == "tracknet" and not tracknet.MODEL.is_file():
-                    raise ValueError("缺少 TrackNet 模型")
                 if not 32 < n < 20 * 1024**3:
                     raise ValueError("仅支持 20 GB 以内的 MP4 文件")
                 name = unquote(self.headers.get("X-Name", "match.mp4"))[:250]
@@ -409,11 +449,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise
                 status[d.name] = dict(percent=1, text="等待分析")
                 threading.Thread(
-                    target=analyse, args=(d, name, engine), kwargs={"quality": quality}, daemon=True
+                    target=analyse, args=(d, name, quality), daemon=True
                 ).start()
                 return self.send(d.name)
             m = re.fullmatch(
-                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|enhance|render|players|court|insights|montage|clips\.mp4)",
+                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|court|insights|montage|clips\.mp4)",
                 path,
             )
             if not m:
@@ -426,22 +466,39 @@ class Handler(BaseHTTPRequestHandler):
                 if op == "insights":
                     from analysis import analyse as summarise
 
-                    file = d / "players.json"
-                    pose = json.loads(file.read_text(encoding="utf8")) if file.is_file() else None
-                    return self.send(summarise(load(d), pose))
+                    info = load(d)
+                    return self.send(summarise(workflow.active(info), load_pose(d, info)))
                 if op == "players":
-                    file = d / "players.json"
-                    return self.send(
-                        json.loads(file.read_text(encoding="utf8")) if file.is_file() else None
-                    )
+                    return self.send(load_pose(d, load(d)))
                 if op == "analysis":
-                    a = load(d)
-                    a["timeline"] = scoring.timeline(a)
-                    return self.send(a)
+                    info = load(d)
+                    info["activeJob"] = active_jobs.get(d.name)
+                    return self.send(info)
+                if op == "thumb":
+                    at = int(parse_qs(urlsplit(self.path).query)["frame"][0])
+                    with thumb_slots:
+                        cap = v.capture(d / "video.mp4")
+                        try:
+                            cap.set(1, max(0, at))
+                            ok, image = cap.read()
+                            if not ok:
+                                return self.send_error(404)
+                            h, w = image.shape[:2]
+                            small = v.cv.resize(image, (240, max(1, round(240 * h / w))))
+                            jpg = v.cv.imencode(".jpg", small)[1].tobytes()
+                        finally:
+                            cap.release()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(jpg)))
+                    self.send_header("Cache-Control", "private, max-age=86400")
+                    self.end_headers()
+                    return self.wfile.write(jpg)
                 if op == "court":
-                    from urllib.parse import parse_qs
-
                     at = int(parse_qs(urlsplit(self.path).query).get("frame", ["0"])[0])
+                    info = load(d)
+                    if at == 0 and info.get("sha") in v.CALIBRATIONS:
+                        return self.send({"corners": v.CALIBRATIONS[info["sha"]]})
                     cap = v.capture(d / "video.mp4")
                     try:
                         cap.set(1, at)
@@ -451,27 +508,41 @@ class Handler(BaseHTTPRequestHandler):
                         cap.release()
                 if op.endswith(".mp4"):
                     return self.file(d / op)
-            elif op == "players":
-                if not load(d)["corners"]:
+            elif op in ("selection", "workflow") and 0 < n <= 5000000:
+                patch = json.loads(self.rfile.read(n))
+                with lock:
+                    info = load(d)
+                    if op == "selection":
+                        workflow.select(info, patch)
+                    else:
+                        workflow.configure(info, patch)
+                    v.save(d / "analysis.json", v.review(info))
+                if op == "selection":
+                    return self.send(dict(rallies=info["rallies"], workflow=info["workflow"]))
+                return self.send(info)
+            elif op == "infer" and 0 < n < 1000:
+                patch = json.loads(self.rfile.read(n))
+                kind = patch["kind"]
+                if kind not in ("tracknet", "opencv", "pose"):
+                    raise ValueError("未知分析类型")
+                if kind == "pose" and not load(d)["corners"]:
                     raise ValueError("请先标定球场")
-                if not players.MODEL.is_file():
+                if kind == "pose" and not players.MODEL.is_file():
                     raise ValueError("缺少本地姿态模型")
-                job = uuid.uuid4().hex
-                status[job] = dict(percent=1, text="等待姿态分析")
-                threading.Thread(target=analyse_players, args=(d, job), daemon=True).start()
+                if kind == "tracknet" and not tracknet.MODEL.is_file():
+                    raise ValueError("缺少 TrackNet 模型")
+                with job_lock:
+                    if d.name in active_jobs:
+                        raise ValueError("当前项目正在分析，请刷新查看进度")
+                    job = uuid.uuid4().hex
+                    active_jobs[d.name] = job
+                    status[job] = dict(percent=1, text="等待分析")
+                threading.Thread(target=analyse_selected, args=(d, job, kind, patch.get("force")), daemon=True).start()
                 return self.send(job)
             elif op == "edit" and 0 < n <= 5000000:
                 patch = json.loads(self.rfile.read(n))
                 with lock:
                     return self.send(edit(d, patch))
-            elif op == "enhance":
-                if not (d / "analysis.json").is_file() or not tracknet.MODEL.is_file():
-                    raise ValueError("回放或 TrackNet 模型不存在")
-                new = v.DATA / uuid.uuid4().hex
-                new.mkdir()
-                status[new.name] = dict(percent=1, text="等待 TrackNet 分析")
-                threading.Thread(target=analyse, args=(new, "", "tracknet", d), daemon=True).start()
-                return self.send(new.name)
             elif op == "montage" and 0 < n < 50000:
                 selection = json.loads(self.rfile.read(n))
                 if not isinstance(selection, list):
@@ -480,8 +551,11 @@ class Handler(BaseHTTPRequestHandler):
                     export(d, selection=selection)
                 return self.send(True)
             elif op in ("export", "render"):
+                if n > 1024:
+                    raise ValueError("导出选项无效")
+                layers = json.loads(self.rfile.read(n)) if n else None
                 with lock:
-                    export(d, op == "render")
+                    export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1", layers=layers)
                 return self.send(True)
             self.send_error(405)
         except (ConnectionError, BrokenPipeError):

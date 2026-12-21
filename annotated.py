@@ -129,7 +129,7 @@ def head_anchor(j):
 SPEED_SECONDS = 1.5  # launch speed stays on the card this long after the hit
 
 
-def paths(pen, frame, start, floors, H, mats, fps):
+def paths(pen, frame, start, floors, H, mats, fps, history=None):
     """Recent footwork of each player on the court floor of the real footage."""
     if H is None or not floors:
         return
@@ -137,26 +137,49 @@ def paths(pen, frame, start, floors, H, mats, fps):
     ink = Pen(layer)
     m = mats[min(frame, len(mats) - 1)] if mats is not None else None
     for side, track in enumerate(floors):
-        runs, run = [], []
-        for n in range(max(start, frame - nframes(90, fps)), frame + 1):
+        # Retained lines accumulate in the reference view, not in screen coordinates.
+        if history is not None:
+            if frame == start:
+                history[side] = [[]]
+            runs = history[side]
+            first = frame
+        else:
+            runs = [[]]
+            first = max(start, frame - nframes(90, fps))
+        for n in range(first, frame + 1):
             xy = track.get(n)
             p = H @ [xy[0], xy[1], 1.0] if xy is not None else None
             if p is None or p[2] <= 0.02:
-                if len(run) > 1:
-                    runs.append(run)
-                run = []
+                if runs[-1]:
+                    runs.append([])
                 continue
-            uv = p[:2] / p[2]
-            run.append(np.clip(m[:, :2] @ uv + m[:, 2] if m is not None else uv, -4000, 4000))
-        if len(run) > 1:
-            runs.append(run)
+            runs[-1].append(p[:2] / p[2])
         color = TEAM[side % 2]
         for run in runs:
-            ink.polyline(run, color, 1)
-        if run and frame in track:
-            foot = tuple(int(t) for t in np.round(run[-1]))
+            if not run:
+                continue
+            points = np.asarray(run)
+            if m is not None:
+                points = points @ m[:, :2].T + m[:, 2]
+            points = np.clip(points, -4000, 4000)
+            if len(points) > 1:
+                ink.polyline(points, color, 1)
+        if runs[-1] and frame in track:
+            foot = tuple(int(t) for t in np.round(points[-1]))
             ink.ellipse(foot, (13, 5), color, 1)
     cv.addWeighted(layer, 0.5, pen.image, 0.5, 0, pen.image)
+
+
+def skeletons(pen, frame, tracks):
+    links = [(5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12),
+             (11, 12), (11, 13), (13, 15), (12, 14), (14, 16)]
+    for i, track in enumerate(tracks):
+        joints = track.get(frame)
+        if joints is None:
+            continue
+        for a, b in links:
+            if min(joints[a][2], joints[b][2]) >= 0.26:
+                pen.line(joints[a], joints[b], TEAM[i % 2], 3)
 
 
 def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0, 0)):
@@ -184,9 +207,11 @@ def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0
         vw = pen.text_width(value, 0.75, 2) if value else 0
         uw = pen.text_width("km/h", 0.42, 1) if known else 0
         # Score of this player's end; both partners of a doubles pair show the same one.
-        pts = str(scores[side % 2])
+        pts = str(scores[side % 2]) if scores else ""
         pw = pen.text_width(pts, 0.6, 2)
         sep, vx = 12 + nw + 9, 12 + nw + 19 + pw + 9
+        if not scores:
+            vx = sep
         w = vx + (vw if value else 0) + (5 + uw if known else 0) + 10
         h = 30
         ax, ay = head_anchor(j)
@@ -212,8 +237,9 @@ def cards(pen, frame, start, tracks, launches, doubles, fps, fixed=(), scores=(0
         pen.rect(x, y, x + w - 1, y + h - 1, YELLOW if fresh else color, 2 if fresh else 1)
         pen.rect(x + 4, y + 7, x + 6, y + h - 8, color, -1)
         pen.text(name, (x + 12, y + 21), 0.6, (250, 250, 250), 2)
-        pen.line((x + sep, y + 8), (x + sep, y + h - 9), (150, 150, 150), 1)
-        pen.text(pts, (x + sep + 10, y + 21), 0.6, (250, 250, 250), 2)
+        if scores:
+            pen.line((x + sep, y + 8), (x + sep, y + h - 9), (150, 150, 150), 1)
+            pen.text(pts, (x + sep + 10, y + 21), 0.6, (250, 250, 250), 2)
         if value:
             org = (x + vx, y + 22)
             pen.text(value, org, 0.75, (10, 40, 60), 4)
@@ -231,8 +257,11 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
     points = {p[0]: p for p in info["points"]}
     from scoring import timeline
 
+    layers = info.get("layers", ["ball", "paths", "cards", "score"])
+    scoring = info.get("workflow", {}).get("scoring", True) and "score" in layers
     states = timeline(info)
     rows = info["rallies"]
+    history = [[[]] for _ in floors] if "retain" in layers else None
     H = mats = None
     if floors and info.get("corners"):
         import camera
@@ -298,26 +327,32 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
                 if r["start"] * fps <= f < r["end"] * fps:
                     pen = Pen(img)
                     first = math.ceil(r["start"] * fps)
-                    paths(pen, f, first, floors, H, mats, fps)
-                    trail(pen, points, f, first, fps)
+                    if "paths" in layers or "retain" in layers:
+                        paths(pen, f, first, floors, H, mats, fps, history)
+                    if "bones" in layers:
+                        skeletons(pen, f, tracks)
+                    if "ball" in layers:
+                        trail(pen, points, f, first, fps)
                     left_score, right_score = f"{a:02d}", f"{b:02d}"
                     lw = pen.text_width(left_score, 1.05, 2)
                     rw = pen.text_width(right_score, 1.05, 2)
                     x = 25
                     board = 14 + 12 + 8 + 20 + 12 + lw + 30 + rw + 12 + 20 + 8 + 12 + 14
                     # Head cards: player name, plus launch speed shortly after a hit.
-                    cards(
-                        pen,
-                        f,
-                        first,
-                        tracks,
-                        launches,
-                        bool(info.get("doubles")),
-                        fps,
-                        [(x, 24, board, 74)],
-                        (a, b),
-                    )
-                    if land and f >= at:
+                    if "cards" in layers:
+                        scores = (b, a) if r.get("identity", [0])[0] % 2 else (a, b)
+                        cards(
+                            pen,
+                            f,
+                            first,
+                            tracks,
+                            launches,
+                            bool(info.get("doubles")),
+                            fps,
+                            [(x, 24, board, 74)] if scoring else [],
+                            scores if scoring else None,
+                        )
+                    if "ball" in layers and land and f >= at:
                         p = tuple(round(x) for x in land[1:])
                         pen.circle(p, 19, (100, 255, 225), 3)
                         pen.text(
@@ -327,27 +362,28 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15):
                             (255, 255, 255),
                             2,
                         )
-                    # Horizontal scoreboard "A 00 : 01 B" on a translucent card.
-                    pen.panel(x, 24, x + board, 98)
-                    white = (250, 250, 250)
-                    cx = x + 14 + 6
-                    pen.circle((cx, 50), 6, (209, 167, 40), -1)
-                    pen.text("A", (cx + 14, 58), 0.7, white, 2)
-                    sx = cx + 14 + 20 + 12
-                    pen.text(left_score, (sx, 62), 1.05, white, 2)
-                    pen.text(":", (sx + lw + 9, 59), 0.95, (104, 246, 193), 2)
-                    rx = sx + lw + 30
-                    pen.text(right_score, (rx, 62), 1.05, white, 2)
-                    bx = rx + rw + 12
-                    pen.text("B", (bx, 58), 0.7, white, 2)
-                    pen.rect(bx + 22, 44, bx + 33, 55, (49, 118, 223), -1)
-                    pen.text(
-                        "RALLY %02d%s" % (idx + 1, "  *" if uncertain else ""),
-                        (x + 14, 88),
-                        0.5,
-                        (225, 215, 200),
-                        1,
-                    )
+                    if scoring:
+                        # Horizontal scoreboard "A 00 : 01 B" on a translucent card.
+                        pen.panel(x, 24, x + board, 98)
+                        white = (250, 250, 250)
+                        cx = x + 14 + 6
+                        pen.circle((cx, 50), 6, (209, 167, 40), -1)
+                        pen.text("A", (cx + 14, 58), 0.7, white, 2)
+                        sx = cx + 14 + 20 + 12
+                        pen.text(left_score, (sx, 62), 1.05, white, 2)
+                        pen.text(":", (sx + lw + 9, 59), 0.95, (104, 246, 193), 2)
+                        rx = sx + lw + 30
+                        pen.text(right_score, (rx, 62), 1.05, white, 2)
+                        bx = rx + rw + 12
+                        pen.text("B", (bx, 58), 0.7, white, 2)
+                        pen.rect(bx + 22, 44, bx + 33, 55, (49, 118, 223), -1)
+                        pen.text(
+                            "RALLY %02d%s" % (idx + 1, "  *" if uncertain else ""),
+                            (x + 14, 88),
+                            0.5,
+                            (225, 215, 200),
+                            1,
+                        )
                 proc.stdin.write(img.tobytes())
                 f += 1
             proc.stdin.close()

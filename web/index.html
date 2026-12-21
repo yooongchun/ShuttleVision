@@ -6,6 +6,7 @@
     <title>ShuttleVision · 比赛复盘</title>
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/insights.css" />
+    <link rel="stylesheet" href="/selection.css" />
     <link rel="icon" href="data:," />
   </head>
   <body>
@@ -31,16 +32,40 @@
       </div>
     </header>
     <main class="wrap" hidden>
+      <nav id="steps" aria-label="分析步骤">
+        <button data-step="1">回合识别</button><button data-step="2">回合筛选</button>
+        <button data-step="3">球路分析</button><button data-step="4">运动员分析</button>
+        <button data-step="5">综合复盘</button>
+      </nav>
+      <section id="detected" hidden>
+        <h2>回合识别完成</h2><p id="detectedSummary"></p>
+        <p>按运动目标和击球声估算边界，尚未进行精细推理。短回合仍可在「全部」中找回。</p>
+        <button class="lime" id="toSelection">进入回合筛选 →</button>
+      </section>
+      <section id="selection" hidden></section>
+      <div id="workspace" hidden>
+      <div id="flowActions" class="flex">
+        <button id="backStep">← 上一步</button><b id="selectedCount"></b>
+        <select id="discipline" aria-label="比赛类型"><option value="single">单打</option><option value="double">双打</option></select>
+        <select id="scoreMode" aria-label="计分模式"><option value="clips">精彩回合 · 不计分</option><option value="match">完整比赛 · 计分</option></select>
+        <span id="stepTip"></span><div class="space"></div>
+        <button id="nextStep" class="lime"></button>
+      </div>
       <div class="flex" id="tracking" style="flex-wrap: wrap; margin: 0 0 12px">
-        <b id="engineTitle">OpenCV</b><button id="compare" hidden>对比原轨迹</button
-        ><button id="enhance">TrackNet 增强副本</button><small id="trackingNote"></small>
+        <select id="engine" aria-label="精细分析方式"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select>
+        <button id="enhance">分析已选球路</button><button id="retryBall">重算当前回合</button>
+        <b id="engineTitle">OpenCV</b><button id="compare" hidden>对比原轨迹</button><small id="trackingNote"></small>
         <div class="space"></div>
         <small id="source"></small>
       </div>
       <div class="grid">
         <section class="maincard">
           <div id="stage">
-            <video id="v" playsinline preload="auto"></video><canvas id="overlay"></canvas>
+            <video id="v" playsinline preload="auto"></video>
+            <canvas id="overlay"></canvas>
+            <span id="heatKey" hidden>
+              <span id="heatLabel"></span>　<span id="heatPeak"></span><span id="heatTime"></span>
+            </span>
             <div id="score">
               <div class="line">
                 <span class="team" title="A 近场"><i></i>A</span><b id="a">00</b><em>:</em
@@ -118,7 +143,7 @@
             </div>
             <div class="flex options">
               <button id="setLand">点选落点</button><button id="clearLand">清除落点</button
-              ><button id="settings">初始比分 / 场地</button>
+              ><button id="settings">初始比分 / 赛制</button>
             </div>
           </section>
         </div>
@@ -126,10 +151,16 @@
       <section id="athletes">
         <div class="flex cap" style="flex-wrap: wrap">
           <h2>运动员</h2>
-          <button id="runPose">分析单打姿态</button><button id="bones" class="on" hidden>视频骨架</button
+          <button id="runPose">分析单打姿态</button><button id="retryPose">重算当前回合</button><button id="identity">确认球员身份</button><button id="bones" class="on" hidden>视频骨架</button
           ><button id="figures" class="on" hidden>3D 球员</button
           ><button id="paths" class="on" hidden title="在实拍画面和 3D 球场上显示最近 3 秒的跑位轨迹">
             跑位</button
+          ><button id="heatToggle" hidden aria-pressed="false" title="在实拍画面保留截至当前帧的跑位细线，暂停后可查看附近的累计停留时间">
+            保留轨迹</button
+          ><select id="heatPlayer" hidden aria-label="保留轨迹的运动员"></select
+          ><select id="heatScope" hidden aria-label="轨迹累计范围">
+            <option value="match">全部已选</option>
+            <option value="rally">本回合</option></select
           ><select id="swings" hidden aria-label="查看挥拍候选"></select>
           <div class="space"></div>
           <span id="poseLive"></span>
@@ -142,8 +173,7 @@
             <h2>回合列表</h2>
             <small id="count"></small>
             <div class="space"></div>
-            <button id="trim">调整区间</button><button id="split">在此拆分</button
-            ><button id="merge">合并下段</button><button id="restore">撤销</button>
+            <button id="editClips">返回筛选</button><button id="restore">撤销标注</button>
           </div>
           <div class="scroll">
             <table>
@@ -153,6 +183,8 @@
                   <th>起止时间</th>
                   <th>时长</th>
                   <th>球影帧</th>
+                  <th>球路</th>
+                  <th>姿态</th>
                   <th>得分方</th>
                   <th>局内累计</th>
                 </tr>
@@ -167,7 +199,7 @@
             <h2>比赛概览</h2>
             <div class="space"></div>
             <button id="stats" class="on">统计</button><button id="heat">落点分区</button
-            ><button id="json">数据 ↓</button>
+            ><button id="json">JSON ↓</button><button id="csv">CSV ↓</button>
           </div>
           <div id="metrics"></div>
           <div id="zones" hidden></div>
@@ -201,13 +233,14 @@
         </details>
       </section>
       <div class="bottom">
-        <span id="replayInfo"></span>轨迹为运动候选，不代表逐帧识别成功。比分按片段累计，自动判分和待定须复核。3D
+        <span id="replayInfo"></span>轨迹为运动候选，不代表逐帧识别成功。完整比赛的估分须人工复核。3D
         仅展示可拟合段，非测速或判线依据。
+      </div>
       </div>
     </main>
     <div id="empty" hidden>
       <h1>把时间留给每一拍</h1>
-      <p>导入固定机位的 MP4，比对球路、筛选回合、复盘得失分。</p>
+      <p>导入固定机位的 MP4，先识别并筛选回合，再按需分析球路和跑位。</p>
       <button id="choose" class="lime">选择本地 MP4</button>
     </div>
     <dialog id="busy">
@@ -246,10 +279,7 @@
       .scene .cap {
         flex-wrap: wrap;
       }
-      .wrap.wide > .grid:first-of-type {
-        grid-template-columns: 1fr 2fr;
-      }
-      .wide > .grid:not(.lower) {
+      .wide #workspace > .grid:not(.lower) {
         grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr);
       }
       .wide #court {
@@ -278,7 +308,10 @@
     </style>
     <script src="/court.js"></script>
     <script src="/players.js"></script>
+    <script src="/footheat.js"></script>
     <script src="/insights.js"></script>
+    <script src="/selection.js"></script>
+    <script src="/workflow.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

@@ -86,7 +86,8 @@
 }
 @media print {
   header,
-  .wrap > :not(#lab),
+  .wrap > :not(#workspace),
+  #workspace > :not(#lab),
   #lab .cap,
   #lab details,
   #toast {

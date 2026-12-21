@@ -21,14 +21,14 @@ const limbs = [
 ];
 const midpoint = (a, b) => a.map((x, i) => (x + b[i]) / 2);
 const mix3 = (a, b, t) => a.map((x, i) => x + (b[i] - x) * t);
-const playerLabel = (i) => (i % 2 ? 'B' : 'A') + (data.doubles ? (i < 2 ? '1' : '2') : '');
+const playerLabel = (i) => data.workflow.names[i] || slotLabel(i);
 const teamColor = (i) =>
   getComputedStyle(document.documentElement)
     .getPropertyValue(i % 2 ? '--b' : '--a')
     .trim();
 function syncPose() {
   pose =
-    rawPose &&
+    step() >= 4 && rawPose &&
     !!rawPose.doubles === !!data.doubles &&
     JSON.stringify(rawPose.camera || []) === JSON.stringify(data.camera || []) &&
     JSON.stringify(rawPose.corners) === JSON.stringify(data.corners)
@@ -41,26 +41,20 @@ function syncPose() {
       (r) => e[0] >= r.start * fps() && e[0] <= r.end * fps() && (!r.land || e[0] < r.land[0] - nframes(3)),
     ),
   );
+  syncFootHeat();
   for (const b of ['bones', 'figures', 'paths', 'swings']) $(b).hidden = !pose;
   $('swings').replaceChildren(
     new Option(`挥拍候选 · ${swingList.length} 次`, ''),
     ...swingList.map(([f, s]) => new Option(`${playerLabel(s)}　${clock(f / fps())}`, f)),
   );
   $('runPose').disabled = !data.corners || !canPose;
-  $('runPose').textContent = !canPose
-    ? '未安装姿态模型'
-    : pose
-      ? '重算姿态'
-      : data.doubles
-        ? '分析双打姿态'
-        : '分析单打姿态';
   $('poseNote').textContent = pose
     ? `${pose.backend || 'OpenCV CPU'} · ${tracks.map((t, k) => playerLabel(k) + ' ' + t.size + ' 帧').join(' / ')}（含短时插值） · ${data.doubles ? '双打实验模式，交叉遮挡时编号可能互换。' : ''}手腕、拍头方向与深度为估算。`
     : !data.corners
       ? '请先标定球场。'
       : rawPose
         ? '场地标定或人数已变化，请重新分析姿态。'
-        : '在场地设置中切换单双打。';
+        : '请在运动员分析页选择单双打并分析姿态。';
   $('poseLive').textContent = '';
   dirty = true;
 }
@@ -84,30 +78,6 @@ function initPlayers() {
     $('swings').value = '';
     $('stage').scrollIntoView({ block: 'nearest' });
   };
-  $('runPose').onclick = () => {
-    video.pause();
-    if (
-      !confirm(
-        '按单双打设置追踪双方。分析可能需要较长时间，请保持服务运行。完成后更新本场姿态，不改动比分和轨迹。继续？',
-      )
-    )
-      return;
-    run(async () => {
-      busy('准备运动员分析');
-      const key = await api(id + '/players', '');
-      for (;;) {
-        const s = await api(key + '/status');
-        if (s.percent === 100) break;
-        if (s.percent < 0) throw Error(s.text);
-        busy(s.text, s.percent);
-        await new Promise((r) => setTimeout(r, 950));
-      }
-      rawPose = await api(id + '/players');
-      syncPose();
-      loadInsights();
-      notify('姿态分析已保存');
-    });
-  };
 }
 function nearbySwing(frame, side, radius = nframes(6)) {
   return swingList.find((e) => e[1] === side && Math.abs(e[0] - frame) <= radius);
@@ -122,6 +92,24 @@ function showMotion(f) {
     return `${side} ${event ? '· 疑似击球' : `${player[1].toFixed(1)}, ${player[2].toFixed(1)} m`}${player[3] ? ' · 插值' : ''}`;
   });
   $('poseLive').textContent = labels.join('　 /　 ');
+}
+// Hit-test visible joints; prefer the nearest player when two silhouettes overlap.
+function playerAt(f, [x, y]) {
+  let nearest = null, best = Infinity;
+  tracks.forEach((track, i) => {
+    const row = track.get(f);
+    if (!row) return;
+    const joints = row[4].filter((point) => point[2] >= 0.26);
+    if (!joints.length) return;
+    const ys = joints.map((point) => point[1]);
+    const radius = Math.max(14, (Math.max(...ys) - Math.min(...ys)) * 0.2);
+    const distance = Math.min(...joints.map(([a, b]) => Math.hypot(a - x, b - y)));
+    if (distance <= radius && distance < best) {
+      nearest = i;
+      best = distance;
+    }
+  });
+  return nearest;
 }
 function drawPlayers2D(c, f) {
   if (!pose || !active('bones') || mode) return;
@@ -185,31 +173,45 @@ function cameraAt(f) {
     t = (f - a[0]) / (b[0] - a[0]);
   return a.slice(1).map((value, i) => value + (b[i + 1] - value) * t);
 }
-// Recent footwork drawn on the floor of the real footage (last 3 s of this rally).
-function drawPaths2D(c, f, r) {
+// Project once into the reference view; camera motion applies to the whole path.
+function projectFoot(x, y) {
   const H = data.floor;
-  if (!pose || !H || mode || !active('paths')) return;
+  const w = H[2][0] * x + H[2][1] * y + H[2][2];
+  if (w <= 0.02) return null;
+  return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w];
+}
+function drawPaths2D(c, f, r) {
+  const recent = active('paths');
+  const retain = !mode && !$('heatToggle').hidden && active('heatToggle');
+  $('heatKey').hidden = !retain;
+  if (!pose || !data.floor || mode || (!recent && !retain)) return;
   const m = cameraAt(f),
     start = Math.ceil(r.start * fps()),
     tail = nframes(90);
-  const project = (x, y) => {
-    const w = H[2][0] * x + H[2][1] * y + H[2][2];
-    if (w <= 0.02) return null;
-    const u = (H[0][0] * x + H[0][1] * y + H[0][2]) / w,
-      v = (H[1][0] * x + H[1][1] * y + H[1][2]) / w;
-    return m ? [m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]] : [u, v];
-  };
   c.save();
+  c.beginPath();
+  c.rect(0, 0, 1280, data.height);
+  c.clip();
+  if (m) c.transform(m[0], m[3], m[1], m[4], m[2], m[5]);
+  c.lineWidth = 1.5;
   // Butt caps: overlapping round caps would show as darker beads on a translucent line.
   c.lineCap = 'butt';
   c.lineJoin = 'round';
+  if (retain) drawFootHistory(c, f, r);
+  if (!recent) {
+    c.restore();
+    return;
+  }
   tracks.forEach((track, side) => {
-    const color = teamColor(side);
+    c.strokeStyle = teamColor(side);
     let prev = null,
       foot = null;
-    for (let n = Math.max(start, f - tail); n <= f; n++) {
+    // Retained lines already include the recent section; keep only its foot marker.
+    const retained = retain && (footHeat.player === 'all' || +footHeat.player === side);
+    const from = retained ? f : Math.max(start, f - tail);
+    for (let n = from; n <= f; n++) {
       const row = track.get(n),
-        p = row && project(row[1], row[2]);
+        p = row && projectFoot(row[1], row[2]);
       if (!p) {
         prev = null;
         continue;
@@ -220,8 +222,6 @@ function drawPaths2D(c, f, r) {
         c.beginPath();
         c.moveTo(prev[0], prev[1]);
         c.lineTo(p[0], p[1]);
-        c.strokeStyle = color;
-        c.lineWidth = 1.5;
         c.stroke();
       }
       prev = p;
@@ -231,8 +231,6 @@ function drawPaths2D(c, f, r) {
       c.globalAlpha = 0.5;
       c.beginPath();
       c.ellipse(foot[0], foot[1], 13, 4.5, 0, 0, 7);
-      c.strokeStyle = color;
-      c.lineWidth = 1.5;
       c.stroke();
     }
   });
@@ -281,7 +279,7 @@ function drawCards(c, f, r) {
       fresh = !!shot,
       name = playerLabel(side),
       value = known ? String(shot.launch) : '',
-      points = String(endScore(side, f, r));
+      points = showScores() ? String(endScore(slotAt(r, side), f, r)) : '';
     const fonts = [
       '700 16px Microsoft YaHei, Segoe UI, sans-serif',
       '700 21px Segoe UI, Microsoft YaHei, sans-serif',
@@ -300,7 +298,7 @@ function drawCards(c, f, r) {
     const nameX = 12,
       sepX = nameX + nameW + 9,
       pointsX = sepX + 10,
-      valueX = pointsX + pointsW + 2 + tagW + 10;
+      valueX = points ? pointsX + pointsW + 2 + tagW + 10 : sepX;
     const w = valueX + (value ? valueW : 0) + (known ? 4 + unitW : 0) + 10,
       h = 30;
     const [ax, ay] = headAnchor(row[4]);
@@ -346,13 +344,15 @@ function drawCards(c, f, r) {
     c.fillStyle = '#fff';
     c.fillText(name, x + nameX, y + 21);
     c.shadowBlur = 0;
-    c.fillStyle = '#ffffff59';
-    c.fillRect(x + sepX, y + 8, 1, h - 16);
-    c.shadowBlur = 3;
-    c.fillText(points, x + pointsX, y + 21);
-    c.font = fonts[3];
-    c.fillStyle = '#c9d3de';
-    c.fillText('分', x + pointsX + pointsW + 2, y + 20);
+    if (points) {
+      c.fillStyle = '#ffffff59';
+      c.fillRect(x + sepX, y + 8, 1, h - 16);
+      c.shadowBlur = 3;
+      c.fillText(points, x + pointsX, y + 21);
+      c.font = fonts[3];
+      c.fillStyle = '#c9d3de';
+      c.fillText('分', x + pointsX + pointsW + 2, y + 20);
+    }
     if (value) {
       c.font = fonts[1];
       c.fillStyle = '#ffe23d';

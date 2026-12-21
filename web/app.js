@@ -15,7 +15,7 @@ let data,
   undo = [],
   toastTimer,
   showTail = true;
-const rows = () => data.rallies,
+const rows = () => replayRows,
   current = () => rows()[idx],
   active = (k) => $(k).classList.contains('on');
 const clock = (t) =>
@@ -73,25 +73,41 @@ async function init(target) {
   canEnhance = Boolean(engines.tracknet);
   canPose = Boolean(engines.pose);
   const list = await api('api');
-  $('library').replaceChildren(...list.map((q) => new Option(q.name, q.id)));
+  $('library').replaceChildren(...list.map((q) => new Option(`${q.name} · ${stepNames[q.step]}`, q.id)));
+  $('export').hidden = !list.length;
   $('empty').hidden = !!list.length;
   main.hidden = !list.length;
   $('export').disabled = !list.length;
   if (list.length) await load(target || list[0].id);
 }
 async function load(target) {
+  busy('加载回放…');
+  if (step() === 2) await flushSelection();
   video.pause();
   cancel();
-  const [a, observations] = await Promise.all([api(target + '/analysis'), api(target + '/players')]);
-  rawPose = observations;
+  let a = await api(target + '/analysis');
+  if (a.activeJob) {
+    try {
+      await waitJob(a.activeJob);
+    } catch (e) {
+      notify(e.message);
+    }
+    a = await api(target + '/analysis');
+  }
+  rawPose = a.workflow.step >= 4 ? await api(target + '/players') : null;
+  replayRows = [];
+  $('engine').value = canEnhance ? 'tracknet' : 'opencv';
+  $('heatPlayer').replaceChildren();
   data = a;
   id = target;
   idx = 0;
   undo = [];
   $('library').value = id;
+  main.classList.remove('wide');
+  $('wide').textContent = '放大';
   video.src = `/${id}/video.mp4`;
   video.onloadedmetadata = () => {
-    goto(0);
+    if (step() >= 3 && rows().length) goto(0);
     dirty = true;
   };
   $('seek').max = data.duration;
@@ -99,10 +115,14 @@ async function load(target) {
   $('replayInfo').textContent = data.size
     ? `${data.quality === 'original' ? '原画质' : '压缩画质'}回放副本 ${data.size.join('×')} · ${+data.fps.toFixed(2)} fps · `
     : '';
-  refresh();
-  if (!data.corners) notify('点「标定球场」后可进行三维估算和落点投影');
+  showStep(true);
+  $('busy').close();
 }
-$('library').onchange = () => run(() => load($('library').value));
+$('library').onchange = () => run(async () => {
+  const target = $('library').value;
+  $('library').value = id;
+  await load(target);
+});
 $('open').onclick = $('choose').onclick = () => $('file').click();
 async function waitJob(key) {
   for (;;) {
@@ -112,61 +132,41 @@ async function waitJob(key) {
     busy(s.text, s.percent);
     await new Promise((r) => setTimeout(r, 900));
   }
-  await init(key);
 }
 $('file').onchange = () => {
   const file = $('file').files[0];
   if (!file) return;
   $('file').value = '';
   video.pause();
-  function upload(engine, quality) {
+  document.querySelector('#selection video')?.pause();
+  $('formTitle').textContent = '第 1 步 · 导入并识别回合';
+  $('fields').innerHTML =
+    '<select id="quality"><option value="original">原画质 · 保留原分辨率和帧率</option><option value="compact">压缩画质 · 缩到 1280×720</option></select><p>先扫描运动目标和击球声。筛选回合后再选择是否分析球路和姿态。导入后不能更改画质。</p>';
+  $('form').returnValue = '';
+  $('form').querySelector('[value=apply]').textContent = '开始识别回合';
+  $('form').onclose = () => {
+    $('form').querySelector('[value=apply]').textContent = '保存';
+    if ($('form').returnValue !== 'apply') return;
     run(async () => {
       busy('导入本地视频…');
-      await waitJob(
-        await api('upload', file, {
-          'X-Name': encodeURIComponent(file.name),
-          'X-Engine': engine,
-          'X-Quality': quality,
-        }),
-      );
+      if (step() === 2) await flushSelection();
+      const key = await api('upload', file, {
+        'X-Name': encodeURIComponent(file.name), 'X-Quality': $('quality').value,
+      });
+      await waitJob(key);
+      await init(key);
     });
-  }
-  $('formTitle').textContent = '选择导入方式';
-  $('fields').innerHTML =
-    (canEnhance
-      ? '<select id="engine"><option value="tracknet">TrackNetV3 + OpenCV · 精细</option><option value="opencv">OpenCV · 快速</option></select>'
-      : '') +
-    '<select id="quality"><option value="original">原画质 · 保留原分辨率和帧率</option><option value="compact">压缩画质 · 缩到 1280×720</option></select><p>原画质文件大，处理和导出都更慢；压缩画质文件小、处理快。导入后不能更改。' +
-    (canEnhance ? '精细模式优先使用本机加速设备，耗时取决于设备性能。可先快速分析，再单独生成增强副本。' : '') +
-    '</p>';
-  $('form').returnValue = '';
-  $('form').onclose = () => {
-    if ($('form').returnValue === 'apply')
-      upload(canEnhance ? $('engine').value : 'opencv', $('quality').value);
   };
   $('form').showModal();
-};
-$('enhance').onclick = () => {
-  video.pause();
-  if (
-    confirm(
-      '另存 TrackNet 增强副本，保留当前比分、回合区间和落点。分析期间请保持本地服务运行。现在开始？',
-    )
-  )
-    run(async () => {
-      busy('生成增强副本…');
-      await waitJob(await api(id + '/enhance', ''));
-    });
 };
 function trackerUI() {
   const t = data.tracking;
   $('engineTitle').textContent = t ? 'TrackNetV3 + OpenCV' : 'OpenCV 快速';
   $('compare').hidden = !t;
-  $('enhance').hidden = !!t || !canEnhance;
   $('trackingNote').textContent = t
-    ? `${t.backend || 'OpenCV CPU'} · 候选帧 ${t.baseFrames} → ${data.points.length}　·　模型推理 ${Math.round(t.seconds)} 秒`
+    ? `${t.backend || 'OpenCV CPU'} · 候选帧 ${t.baseFrames} → ${t.partial ? t.modelFrames : data.points.length}　·　模型推理 ${Math.round(t.seconds)} 秒`
     : canEnhance
-      ? '本地分析 · 增强副本不改原记录'
+      ? '可直接使用快速结果，或对所选回合精细追踪'
       : '未安装 TrackNet 模型 · 可用 OpenCV 快速分析';
   baselineMap = new Map((data.baseline || []).map((p) => [p[0], p]));
   sourceMap = new Map((t?.sources || []).map((p) => [p[0], p]));
@@ -185,15 +185,24 @@ $('compare').onclick = () => {
 $('export').onclick = () => {
   video.pause();
   $('formTitle').textContent = '导出所选回合';
-  $('fields').innerHTML =
-    '<select id="exportKind"><option value="render">轨迹版 · 比分、拖尾、初速、落点</option><option value="export">纯对抗 · 无叠加</option></select><p>保留原声。轨迹版使用该记录的分析轨迹，不受对比开关影响。* 表示比分有未决或估分，LAND? 表示候选落点。</p>';
+  $('fields').innerHTML = `<select id="exportKind"><option value="render">自定义叠加</option><option value="export">纯对抗 · 无叠加</option></select>
+    <div id="exportLayers"><label>羽毛球拖尾与落点<input type="checkbox" value="ball" checked></label>
+    ${pose ? `<label>头顶编号与初速<input type="checkbox" value="cards" checked></label>
+    <label>人体骨架<input type="checkbox" value="bones" ${active('bones') ? 'checked' : ''}></label>
+    <label>跑位<select id="pathStyle"><option value="">不显示</option><option value="paths">最近 3 秒</option><option value="retain">逐回合保留轨迹</option></select></label>` : ''}
+    ${showScores() ? '<label>比分<input type="checkbox" value="score" checked></label>' : ''}</div>
+    <p>保留原声，跑位与姿态按全部球员导出。LAND? 表示候选落点。只需一段可在下方「回合集锦」自选。</p>`;
+  if (pose) $('pathStyle').value = active('heatToggle') ? 'retain' : active('paths') ? 'paths' : '';
+  $('exportKind').onchange = () => $('exportLayers').hidden = $('exportKind').value !== 'render';
   $('form').returnValue = '';
   $('form').onclose = () => {
     if ($('form').returnValue !== 'apply') return;
     const op = $('exportKind').value;
     run(async () => {
       busy('正在编码对抗视频…');
-      await api(id + '/' + op, '');
+      const layers = [...$('exportLayers').querySelectorAll('input:checked')].map((box) => box.value);
+      if ($('pathStyle')?.value) layers.push($('pathStyle').value);
+      await api(id + '/' + op, op === 'render' ? JSON.stringify(layers) : '', { 'X-Selected': '1' });
       location.href = `/${id}/${op === 'render' ? 'highlight' : 'rallies'}.mp4`;
     });
   };
@@ -201,8 +210,20 @@ $('export').onclick = () => {
 };
 $('json').onclick = () => {
   const a = document.createElement('a');
+  const selected = { ...data, rallies: rows(), timeline: showScores() ? data.timeline : [] };
+  // Filter frame-indexed arrays without changing the project or relative timestamps.
+  function within(list) {
+    let i = 0;
+    return list.filter(([frame]) => {
+      while (i < rows().length && frame > Math.round(rows()[i].end * fps())) i++;
+      return i < rows().length && frame >= Math.round(rows()[i].start * fps());
+    });
+  }
+  for (const key of ['points', 'baseline', 'xyz', 'bounces']) if (data[key]) selected[key] = within(data[key]);
+  if (data.tracking) selected.tracking = { ...data.tracking, sources: within(data.tracking.sources || []) };
+  if (pose) selected.players = { ...pose, tracks: pose.tracks.map(within), events: within(pose.events || []), rig: within(pose.rig || []) };
   a.href = URL.createObjectURL(
-    new Blob([JSON.stringify(pose ? { ...data, players: pose } : data)], { type: 'application/json' }),
+    new Blob([JSON.stringify(selected)], { type: 'application/json' }),
   );
   a.download = 'shuttlevision.json';
   a.click();
@@ -223,7 +244,7 @@ function patch() {
 async function update(fn, back = false) {
   const prev = patch(),
     temp = patch();
-  if (!back) fn(temp, temp.rallies[idx]);
+  if (!back) fn(temp, temp.rallies.find((r) => r.uid === current().uid));
   await run(async () => {
     busy('更新复盘数据…');
     const out = await api(id + '/edit', JSON.stringify(back ? undo.at(-1) : temp));
@@ -233,9 +254,9 @@ async function update(fn, back = false) {
       if (undo.length > 15) undo.shift();
     }
     data = out;
-    idx = Math.min(idx, rows().length - 1);
-    refresh();
-    if (video.currentTime < current().start || video.currentTime > current().end) goto(idx);
+    showStep();
+    const [start, end] = clipBounds(idx);
+    if (video.currentTime < start || video.currentTime > end) goto(idx);
   });
 }
 const winner = (r) => r.winner || r.suggestion || '?';
@@ -301,16 +322,17 @@ function score(n, before = false) {
 function refresh() {
   trackerUI();
   syncPose();
+  flowControls();
   pointMap = new Map(data.points.map((p) => [p[0], p]));
   spaceMap = new Map(data.xyz.map((p) => [p[0], p.slice(1)]));
   $('restore').disabled = !undo.length;
   const all = rows(),
     total = all.reduce((a, r) => a + r.end - r.start, 0),
     s = score(all.length);
-  $('count').textContent = `${all.length} 段 · ${s.unknown} 待定 · ${s.est} 自动判分`;
+  $('count').textContent = showScores() ? `${all.length} 段 · ${s.unknown} 待定 · ${s.est} 自动判分` : `${all.length} 段`;
   $('rows').replaceChildren();
   $('bands').replaceChildren();
-  let j = 0;
+  let j = 0, candidates = 0;
   all.forEach((r, i) => {
     const tr = document.createElement('tr'),
       w = winner(r),
@@ -318,18 +340,21 @@ function refresh() {
     while (j < data.points.length && data.points[j][0] / fps() < r.start) j++;
     const k = j;
     while (j < data.points.length && data.points[j][0] / fps() < r.end) j++;
+    candidates += j - k;
     for (const txt of [
-      String(i + 1).padStart(2, '0'),
+      String(originalNumber(r)).padStart(2, '0'),
       `${clock(r.start)} – ${clock(r.end)}`,
       `${(r.end - r.start).toFixed(1)} s`,
       j - k,
-      data.timeline?.[i]?.finished
+      hasAnalysis(r, 'tracknet') ? '精细' : hasAnalysis(r, 'opencv') ? '快速' : '粗识别',
+      hasAnalysis(r, 'pose') ? '已完成' : '待分析',
+      showScores() && data.timeline?.[i]?.finished
         ? '比赛已结束'
         : w === '?'
           ? '待确认'
           : w === '-'
             ? '不计分'
-            : (data.target ? '队' + data.timeline[i].team : w) + (r.winner ? '' : ' · 自动'),
+            : (data.target && showScores() ? '队' + data.timeline[i].team : w) + (r.winner ? '' : ' · 自动'),
       `${data.target ? s.games.join('–') + ' 局 · ' : ''}${s.a} : ${s.b}${s.mark}`,
     ]) {
       const td = document.createElement('td');
@@ -352,14 +377,18 @@ function refresh() {
       ['已选回合时长', total.toFixed(1) + ' s'],
       ['平均回合时长', (total / all.length).toFixed(1) + ' s'],
       ['最长回合', Math.max(...all.map((r) => r.end - r.start)).toFixed(1) + ' s'],
-      ['累计比分', `${data.target ? s.games.join('–') + ' 局 · ' : ''}${s.a} : ${s.b}${s.mark}`],
+      showScores() ? ['累计比分', `${data.target ? s.games.join('–') + ' 局 · ' : ''}${s.a} : ${s.b}${s.mark}`] : ['已选回合', all.length],
     ]
       .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`)
       .join('') +
-    `<p>原片 ${clock(data.duration)}　·　球影候选 ${data.points.length} 帧　·　拟合 ${data.xyz.length} 帧<br>* 含未决回合　≈ 含自动判分　·　时长含剪辑余量</p>`;
+    `<p>原片 ${clock(data.duration)}　·　所选球影候选 ${candidates} 帧<br>* 时长不含额外剪辑余量</p>`;
   heatmap();
   select(idx);
-  loadInsights();
+  if (step() >= 4) loadInsights();
+  else {
+    requestId++;
+    launches = [];
+  }
   dirty = true;
 }
 function heatmap() {
@@ -401,7 +430,7 @@ function select(i) {
   const r = current();
   for (let k of ['rows', 'bands'])
     Array.from($(k).children).forEach((el, n) => el.classList.toggle('active', n === i));
-  $('label').textContent = `回合 ${i + 1} · 判读`;
+  $('label').textContent = `回合 #${originalNumber(r)} · ${showScores() ? '判读' : '回看'}`;
   const auto = r.suggestion
     ? `自动推断 ${r.suggestion} 得分${r.confidence === 'high' ? '' : '（把握较低）'}：${r.basis}`
     : '';
@@ -414,7 +443,6 @@ function select(i) {
         : auto
           ? `${auto}。已直接计分，点下方按钮可改。`
           : `未能自动判分：${r.basis || '没有可用的落点或球路末端'}。请直接指定得分方。`;
-  $('merge').disabled = i === rows().length - 1;
   $('clearLand').disabled = !r.land;
   $('calibrate').textContent = data.corners ? '重新标定' : '标定球场';
   document.querySelectorAll('[data-w]').forEach((b) => {
@@ -425,11 +453,11 @@ function select(i) {
 function goto(i) {
   cancel();
   select(Math.max(0, Math.min(rows().length - 1, i)));
-  video.currentTime = current().start;
+  video.currentTime = clipBounds(idx)[0];
 }
 function seek(t) {
   t = Math.max(0, Math.min(data.duration, t));
-  let k = rows().findLastIndex((r) => r.start <= t);
+  let k = rows().findLastIndex((r, i) => clipBounds(i)[0] <= t);
   select(Math.max(0, k));
   video.currentTime = t;
 }
@@ -437,7 +465,7 @@ function toEnd() {
   video.pause();
   video.currentTime = current().land
     ? current().land[0] / fps()
-    : Math.max(current().start, current().end - 1);
+    : Math.max(current().start, current().end - 1 / fps());
 }
 $('end').onclick = toEnd;
 $('seek').oninput = () => seek(+$('seek').value);
@@ -448,7 +476,7 @@ function toggle() {
   if (!video.paused) return video.pause();
   if (
     video.ended ||
-    (video.currentTime >= current().end - 0.01 && active('only') && idx === rows().length - 1)
+    (video.currentTime >= clipBounds(idx)[1] - 0.01 && active('only') && idx === rows().length - 1)
   )
     goto(0);
   video.play().catch((e) => notify(e.message));
@@ -477,39 +505,44 @@ $('full').onclick = async () => {
 };
 function render() {
   requestAnimationFrame(render);
-  if (!data) return;
+  if (!data || step() < 3 || !rows().length) return;
   const t = video.currentTime,
     f = frame();
   if (last === f && !dirty) return;
   last = f;
   dirty = false;
   if (!video.paused && !video.seeking) {
-    if (t >= current().end - 0.009) {
+    const [start, end] = clipBounds(idx);
+    if (t >= end - 0.009) {
       if (active('loop')) return goto(idx);
       if (active('only')) {
         if (idx + 1 < rows().length) return goto(idx + 1);
         video.pause();
-        video.currentTime = current().end;
-      } else if (idx + 1 < rows().length && t >= rows()[idx + 1].start) select(idx + 1);
-    } else if (t < current().start && active('only')) return goto(idx);
+        video.currentTime = end;
+      } else if (idx + 1 < rows().length && t >= clipBounds(idx + 1)[0]) select(idx + 1);
+    } else if (t < start - 0.001 && active('only')) return goto(idx);
   }
-  const r = current(),
-    s = t >= (r.land ? r.land[0] / fps() : r.end - 0.04) ? score(idx + 1) : score(idx, true);
-  const two = (n) => String(n).padStart(2, '0');
-  $('a').textContent = two(s.swapped ? s.b : s.a);
-  $('b').textContent = two(s.swapped ? s.a : s.b);
-  $('flag').textContent = s.unknown
-    ? `待定 ${s.unknown} · 自动 ${s.est}`
-    : s.est
-      ? '含自动判分'
-      : '片段累计';
-  if (data.target)
-    $('flag').textContent =
-      `局 ${s.games.join(':')} · 近场为队${s.swapped ? 'B' : 'A'}${s.mark} ${s.server ? '发球 ' + s.server : ''}`;
+  const r = current();
+  if (showScores()) {
+    const s = t >= (r.land ? r.land[0] / fps() : r.end - 0.04) ? score(idx + 1) : score(idx, true);
+    const two = (n) => String(n).padStart(2, '0');
+    $('a').textContent = two(s.swapped ? s.b : s.a);
+    $('b').textContent = two(s.swapped ? s.a : s.b);
+    $('flag').textContent = s.unknown
+      ? `待定 ${s.unknown} · 自动 ${s.est}`
+      : s.est
+        ? '含自动判分'
+        : '片段累计';
+    if (data.target)
+      $('flag').textContent =
+        `局 ${s.games.join(':')} · 近场为队${s.swapped ? 'B' : 'A'}${s.mark} ${s.server ? '发球 ' + s.server : ''}`;
+  }
   $('time').textContent = `${clock(t)} / ${clock(data.duration)}`;
   $('seek').value = t;
-  $('badge').textContent =
-    t < r.start || t > r.end ? '间歇' : `回合 ${String(idx + 1).padStart(2, '0')} / ${rows().length}`;
+  const [clipStart, clipEnd] = clipBounds(idx);
+  $('badge').textContent = t < clipStart - 0.001 || t > clipEnd + 0.001
+    ? '间歇'
+    : `回合 #${originalNumber(r)} · 已选 ${idx + 1}/${rows().length}`;
   const src = sourceMap.get(f);
   $('source').textContent = compare
     ? '主画面：原始 OpenCV · 3D 仍为融合结果'
@@ -682,9 +715,15 @@ $('setLand').onclick = () => {
   mark('land');
 };
 overlay.onclick = (e) => {
-  if (!mode) return toggle();
   const [k, x, y] = bounds(),
     p = [(e.offsetX - x) / k, (e.offsetY - y) / k];
+  if (!mode) {
+    if (step() === 4 && video.paused && pose) {
+      const player = playerAt(frame(), p);
+      if (player !== null) return editIdentities(player);
+    }
+    return toggle();
+  }
   if (p[0] < 0 || p[1] < 0 || p[0] > 1280 || p[1] > data.height) return;
   if (mode === 'court') {
     marks.push(p);
@@ -703,6 +742,7 @@ overlay.onclick = (e) => {
   } else {
     cancel();
     update((t, r) => {
+      r.manualLand = true;
       r.land = [frame(), ...p];
       r.verified = true;
     });
@@ -710,6 +750,7 @@ overlay.onclick = (e) => {
 };
 $('clearLand').onclick = () =>
   update((t, r) => {
+    r.manualLand = true;
     r.land = null;
     r.verified = false;
   });
@@ -720,68 +761,24 @@ document
       (b.onclick = () => update((t, r) => (r.winner = r.winner === b.dataset.w ? '' : b.dataset.w))),
   );
 $('restore').onclick = () => update(null, true);
-$('split').onclick = () => {
-  const at = video.currentTime;
-  if (at - current().start < 0.2 || current().end - at < 0.2) return notify('请在回合内选择拆分位置');
-  update((t, r) => {
-    const second = { ...r, start: at };
-    r.end = at;
-    r.winner = '';
-    if (r.land && r.land[0] / fps() < at) {
-      second.land = null;
-      second.verified = false;
-    } else {
-      r.land = null;
-      r.verified = false;
-    }
-    t.rallies.splice(idx + 1, 0, second);
-  });
-};
-$('merge').onclick = () =>
-  update((t, r) => {
-    const next = t.rallies.splice(idx + 1, 1)[0];
-    Object.assign(r, next, { start: r.start });
-  });
-function form(settings) {
+$('settings').onclick = () => {
   video.pause();
-  const r = current();
-  $('formTitle').textContent = settings ? '起始比分与边线' : '调整回合区间（秒）';
-  const arr = settings ? data.initial : [r.start, r.end];
-  $('fields').innerHTML =
-    arr
-      .map(
-        (n, i) =>
-          `<label>${(settings ? ['A 近场', 'B 远场'] : ['开始', '结束'])[i]} <input type="number" id="field${i}" step="${settings ? 1 : 0.001}" value="${n}" min="0" required></label>`,
-      )
-      .join('') +
-    (settings
-      ? `<label>双打（四人追踪）<input type="checkbox" id="double" ${data.doubles ? 'checked' : ''}></label><label>赛制<select id=target>${[0, 11, 15, 21].map((n) => `<option value=${n} ${(data.target || 0) === n ? 'selected' : ''}>${n ? n + ' 分 · 三局两胜' : '片段累计'}</option>`).join('')}</select></label><p>得分按钮始终指物理近/远场。跨局依规则换边，未决分请先补齐。</p>`
-      : '<p>区间不得重叠。移出区间的落点将被清除。</p>');
+  $('formTitle').textContent = '初始比分与赛制';
+  $('fields').innerHTML = data.initial.map((n, i) =>
+    `<label>${i ? 'B 远场' : 'A 近场'} <input type="number" id="field${i}" step="1" value="${n}" min="0" max="999" required></label>`,
+  ).join('') + `<label>赛制<select id="target">${[0, 11, 15, 21].map((n) => `<option value=${n} ${(data.target || 0) === n ? 'selected' : ''}>${n ? n + ' 分 · 三局两胜' : '逐分累计'}</option>`).join('')}</select></label><p>得分按钮始终指物理近/远场。跨局依规则换边，未决分请先补齐。</p>`;
   $('form').returnValue = '';
   $('form').showModal();
   $('form').onclose = () => {
-    if ($('form').returnValue !== 'apply') return;
-    update((t, r) => {
-      const a = +$('field0').value,
-        b = +$('field1').value;
-      if (settings) {
-        t.initial = [a, b];
-        t.doubles = $('double').checked;
-        t.target = +$('target').value;
-      } else {
-        r.start = a;
-        r.end = b;
-        if (r.land && (r.land[0] / fps() < a || r.land[0] / fps() > b)) {
-          r.land = null;
-          r.verified = false;
-        }
-      }
+    if ($('form').returnValue === 'apply') update((t) => {
+      t.initial = [+$('field0').value, +$('field1').value];
+      t.target = +$('target').value;
     });
   };
-}
-$('settings').onclick = () => form(true);
-$('trim').onclick = () => form(false);
+};
 document.onkeydown = (e) => {
+  if (step() === 2 && !document.querySelector('dialog[open]')) return selectionUI.key(e);
+  if (step() < 3) return;
   if (
     !data ||
     document.querySelector('dialog[open]') ||
@@ -813,5 +810,7 @@ document.onkeydown = (e) => {
 new ResizeObserver(() => (dirty = true)).observe(overlay);
 new ResizeObserver(() => (dirty = true)).observe(arena);
 initPlayers();
+initFootHeat();
+initFlow();
 run(() => init());
 render();

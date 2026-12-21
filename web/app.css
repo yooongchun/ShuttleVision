@@ -198,7 +198,69 @@ h2 {
   overflow: hidden;
   min-height: 280px;
 }
-video,
+[hidden] {
+  display: none !important;
+}
+#steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(108px, 1fr));
+  gap: 6px;
+  overflow-x: auto;
+  margin-bottom: 16px;
+}
+#steps button {
+  text-align: left;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: var(--panel);
+  color: var(--muted);
+  padding: 11px 14px;
+}
+#steps button::before {
+  content: attr(data-step);
+  font-weight: 600;
+  border-radius: 50%;
+  background: var(--soft);
+  width: 24px;
+  line-height: 24px;
+  text-align: center;
+}
+#steps [aria-current='step'] {
+  background: #213328;
+  color: var(--lime);
+}
+#steps [aria-current='step']::before {
+  background: var(--lime);
+  color: #14220d;
+}
+#detected {
+  margin: 6vh auto;
+  max-width: 660px;
+  padding: 30px;
+}
+#detected p {
+  font-size: 14px;
+}
+#flowActions {
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+#stepTip {
+  color: var(--muted);
+  font-size: 13px;
+}
+.noScore .list :is(td, th):nth-last-child(-n+2),
+.noScore .decisions, .noScore #reason, .noScore #settings {
+  display: none;
+}
+#workspace:not(.finalStep) .lower {
+  grid-template-columns: 1fr;
+}
+#workspace:not(.finalStep) .summary {
+  display: none;
+}
+#v,
 #overlay {
   position: absolute;
   inset: 0;
@@ -206,8 +268,12 @@ video,
   height: 100%;
   object-fit: contain;
 }
+#heatTime:not(:empty) {
+  display: block;
+}
 #score,
 #badge,
+#heatKey,
 #hint {
   position: absolute;
   pointer-events: none;
@@ -218,6 +284,13 @@ video,
   -webkit-backdrop-filter: blur(7px) saturate(1.2);
   border: 1px solid #ffffff1f;
   text-shadow: 0 1px 3px #000a;
+}
+#heatKey {
+  left: 2.7%;
+  bottom: 4%;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: #0a121fc9;
 }
 #score {
   left: 2.7%;

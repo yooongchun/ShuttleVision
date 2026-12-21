@@ -83,6 +83,40 @@ class Playback(unittest.TestCase):
         finally:
             c.close()
 
+    def test_selection_edit_and_reopen(self):
+        import workflow
+        d = self.root / "sample"
+        d.mkdir()
+        rows = [dict(start=t, end=t + n, winner="", land=None, verified=False)
+                for t, n in [(1, 8), (12, 10), (25, 16)]]
+        info = dict(name="match", duration=44, corners=None, initial=[0, 0], height=720,
+                    rallies=rows, points=[], xyz=[], cuts=[], fps=30, doubles=False)
+        v.save(d / "analysis.json", workflow.prepare(info, new=True))
+
+        def post(operation, **body):
+            status, _, response = self.request("/sample/" + operation, "POST", json.dumps(body))
+            self.assertEqual(status, 200, response)
+            return json.loads(response)
+
+        rows[1].update(selected=False)
+        rows[2].update(start=26, edited=True)
+        result = post("selection", revision=0, rallies=rows)
+        result = post("workflow", step=3, confirm=True, revision=result["workflow"]["revision"])
+        self.assertFalse(result["workflow"]["scoring"])
+        self.assertEqual(len(result["rallies"]), 3)
+        rows[2].update(land=[900, 50, 20], verified=True)
+        post("edit", initial=[0, 0], doubles=False, corners=None, rallies=rows)
+        result = json.loads(self.request("/sample/analysis")[2])
+        self.assertEqual(result["workflow"]["step"], 3)
+        self.assertEqual(result["rallies"][2]["land"], [900, 50, 20])
+        self.assertIsNone(result["rallies"][0]["land"])
+        report = json.loads(self.request("/sample/insights")[2])
+        self.assertEqual([r["duration"] for r in report["rallies"]], [15])
+        post("workflow", step=5)
+        result = json.loads(self.request("/api")[2])[0]
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["step"], 5)
+
     def test_browser_ranges(self):
         d = self.root / "sample"
         d.mkdir()

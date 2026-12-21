@@ -519,10 +519,9 @@ def segment(info):
         if len(g) < nframes(9, fps):
             continue
         a, b = g[0][0], g[-1][0]
-        start = max(0, a / fps - 1.05)
-        end = min(info["duration"], b / fps + 1.1)
-        if rallies and rallies[-1]["end"] > start:
-            rallies[-1]["end"] = start = round((rallies[-1]["end"] + start) / 2, 3)
+        # Store the first through last observed frames, not the preview/export handles.
+        start = a / fps
+        end = min(info["duration"], b / fps)
         last = g[-1]
         land = None
         # Require an uninterrupted approach. A missing frame immediately before
@@ -546,7 +545,7 @@ def segment(info):
             if land:
                 end = min(end, land[0] / fps + 1.1)
         rallies.append(
-            dict(start=round(start, 3), end=round(end, 3), land=land, winner="", verified=False)
+            dict(start=start, end=end, land=land, winner="", verified=False)
         )
     if not rallies:
         rallies = [
@@ -641,8 +640,5 @@ def finish(info, name, sha, report, quality="compact"):
         initial=[0, 0],
         doubles=False,
     )
-    if sha in CALIBRATIONS:
-        report(93, "使用本片标定拟合三维轨迹")
-        info["corners"] = CALIBRATIONS[sha]
-        info["xyz"] = reconstruct(info, info["corners"])
+    # Calibration and 3-D fitting are explicit follow-up steps, never import work.
     return review(info)
