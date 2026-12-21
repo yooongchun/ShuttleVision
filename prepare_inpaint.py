@@ -121,6 +121,7 @@ def main():
         dynamic_axes={"seq": {0: "batch", 2: "length"},
                       "rectified": {0: "batch", 2: "length"}},
         opset_version=17,
+        dynamo=False,
     )
     payload = out.read_bytes()
     (MODELS / "inpaintnet.sha256").write_text(
