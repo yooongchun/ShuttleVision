@@ -116,11 +116,12 @@
               <h2>3D 球场</h2>
               <small>单目估算</small>
               <div class="space"></div>
+              <button id="trailHeat" aria-pressed="false" title="本回合球路轨迹热力">轨迹热力</button>
               <button id="resetView" title="恢复初始角度和缩放">重置视角</button>
             </div>
             <canvas id="court"></canvas>
             <div class="flex sub">
-              <span id="caption"></span>
+              <span id="caption"></span><div class="space"></div><span id="trailHeatKey" hidden></span>
             </div>
           </section>
           <section class="review">
@@ -194,6 +195,7 @@
     <script src="/court.js"></script>
     <script src="/players.js"></script>
     <script src="/footheat.js"></script>
+    <script src="/trailheat.js"></script>
     <script src="/insights.js"></script>
     <script src="/selection.js"></script>
     <script src="/workflow.js"></script>

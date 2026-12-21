@@ -344,6 +344,32 @@ def flights(keep, fps):
     return [best[i] for i in sorted(best)]
 
 
+def probe(path):
+    """Metadata only — no per-frame ball tracking (RallyCut handles segmentation)."""
+    cap = capture(path)
+    try:
+        n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
+        h = int(cap.get(cv.CAP_PROP_FRAME_HEIGHT))
+        w = int(cap.get(cv.CAP_PROP_FRAME_WIDTH))
+        fps = cap.get(cv.CAP_PROP_FPS)
+    finally:
+        cap.release()
+    if not w or n < 2:
+        raise ValueError("无法解码此视频")
+    if not usable(fps):
+        fps = BASE_FPS
+    return dict(
+        width=1280,
+        height=round(h * 1280 / w, 4) if w else h,
+        size=[w, h],
+        duration=round(n / fps, 4),
+        fps=fps,
+        points=[],
+        cuts=[],
+        audio=[],
+    )
+
+
 def detect(path, report, *, direct=False):
     cap = capture(path)
     n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))

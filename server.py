@@ -139,9 +139,28 @@ def analyse(d, name, quality="proxy"):
             else:
                 report(5, "生成浏览器预览 · 保留帧率")
                 v.normalize(src, dest, fps, quality)
-            report(23, "扫描运动目标和击球声")
-            scan = v.detect(dest, report, direct=quality == "direct")
+            report(23, "读取回放参数")
+            scan = v.probe(dest)
+
+            # RallyCut (pose + audio) segmentation; fall back to the ball-tracker.
+            rows = []
+            try:
+                import rallycut_engine
+
+                def rc_report(t):
+                    frac = min(1.0, t / max(1e-6, scan["duration"]))
+                    report(23 + int(65 * frac),
+                           f"RallyCut 姿态切分 · {t:.0f} / {scan['duration']:.0f} 秒")
+
+                rows = rallycut_engine.detect_rallies(dest, scan, progress=rc_report)
+            except Exception as exc:
+                print(f"RallyCut 切分不可用，回退球影切分：{exc}", file=sys.stderr)
+                scan = v.detect(dest, report, direct=quality == "direct")
+
             out = v.finish(scan, name, sha, report, quality)
+            if rows:
+                out["rallies"] = rows
+                out["rallies_engine"] = "rallycut"
             out["sourceSize"] = source_size
             if quality == "proxy":
                 src.replace(d / "source.mp4")
@@ -388,6 +407,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/court.js",
                 "/players.js",
                 "/footheat.js",
+                "/trailheat.js",
                 "/workflow.js",
                 "/selection.js",
                 "/selection.css",

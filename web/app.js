@@ -660,6 +660,7 @@ new ResizeObserver(() => (dirty = true)).observe(overlay);
 new ResizeObserver(() => (dirty = true)).observe(arena);
 initPlayers();
 initFootHeat();
+initTrailHeat();
 initFlow();
 run(() => init());
 render();

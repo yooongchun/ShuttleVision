@@ -86,6 +86,7 @@ function scene(frame, r) {
     );
   }
   line(rect(-3.05, -6.7, 3.05, 6.7), '#cceee5', 1.3, '#146558');
+  drawTrailHeat(c, frame, r, p);
   for (let s of [-1, 1]) {
     for (let y of [1.98, 5.94])
       line(
