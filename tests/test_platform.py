@@ -147,6 +147,160 @@ class Playback(unittest.TestCase):
         self.assertEqual(rendered["layers"], options["layers"])
         self.assertNotIn("bones", rendered["layers"])
 
+
+    def test_collection_manifest_resolution_and_edit_tolerance(self):
+        from shuttle.core import collection, workflow
+        d = self.root / "sample"
+        d.mkdir()
+        rows = [dict(start=1, end=6, winner="", land=None, verified=False),
+                dict(start=10, end=18, winner="", land=None, verified=False)]
+        info = dict(name="source-a.mp4", duration=20, corners=None, initial=[0, 0], height=720,
+                    rallies=rows, points=[], xyz=[], cuts=[], fps=30, doubles=False)
+        v.save(d / "analysis.json", workflow.prepare(info, new=True))
+        project = v.DATA / "sample"
+        data = collection.save_collection(
+            d,
+            dict(name="  周末   合集  ", items=[
+                dict(project="sample", rally="r2", aliases=[]),
+                dict(project="sample", rally="r1", aliases=[]),
+            ]),
+        )
+        self.assertEqual(data["name"], "周末 合集")
+        self.assertEqual(len(data["items"]), 2)
+        summary = collection.summary(data, {"sample": v.review(info)})
+        self.assertEqual([(i["rally"], i["exists"], i["duration"]) for i in summary["items"]],
+                         [("r2", True, 8.0), ("r1", True, 5.0)])
+        # A split can replace the original uid; aliases still resolve its old reference.
+        info["rallies"][0]["uid"] = "r100"
+        data["items"][1]["aliases"] = ["r100"]
+        summary = collection.summary(data, {"sample": v.review(info)})
+        self.assertTrue(summary["items"][1]["exists"])
+        data["items"].append(dict(uid="missing", project="missingproject", rally="r9"))
+        data["items"].append(dict(uid="gone", project="sample", rally="deleted"))
+        summary = collection.summary(data, {"sample": v.review(info)})
+        self.assertFalse(summary["items"][2]["exists"])
+        self.assertFalse(summary["items"][3]["exists"])
+        self.assertIn("源项目", summary["items"][2]["reason"])
+        self.assertIn("回合", summary["items"][3]["reason"])
+
+    def test_collection_api_create_update_and_reject_unknown(self):
+        from shuttle.core import workflow
+        d = self.root / "sample"
+        d.mkdir()
+        info = dict(name="source.mp4", duration=20, corners=None, initial=[0, 0], height=720,
+                    rallies=[dict(start=1, end=6, winner="", land=None, verified=False)],
+                    points=[], xyz=[], cuts=[], fps=30, doubles=False)
+        v.save(d / "analysis.json", workflow.prepare(info, new=True))
+        status, _, body = self.request(
+            "/api/collections", "POST",
+            json.dumps({"name": "跨源合集", "items": [{"project": "sample", "rally": "r1"}]}),
+        )
+        self.assertEqual(status, 200, body)
+        created = json.loads(body)
+        cid = created["id"]
+        self.assertEqual(created["duration"], 5.0)
+        status, _, body = self.request(
+            f"/api/collections/{cid}", "POST",
+            json.dumps({"name": "改名合集", "items": []}),
+        )
+        self.assertEqual(status, 200, body)
+        changed = json.loads(body)
+        self.assertEqual(changed["name"], "改名合集")
+        self.assertEqual(changed["items"], [])
+        status, _, body = self.request("/api/collections")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)[0]["id"], cid)
+        status, _, body = self.request("/api/collections/" + "f" * 32, "GET")
+        self.assertEqual(status, 400, body)
+        status, _, body = self.request(
+            "/api/collections", "POST", json.dumps({"name": "bad", "items": [{"project": "../x", "rally": "r1"}]}),
+        )
+        self.assertEqual(status, 400, body)
+
+    @unittest.skipUnless(v.FF, "FFmpeg not installed")
+    def test_collection_export_orders_cross_project_rallies(self):
+        import subprocess
+        from shuttle.core import workflow
+        projects = []
+        for key, color in [("proja", "red"), ("projb", "blue")]:
+            d = self.root / key
+            d.mkdir()
+            v.ff(["-f", "lavfi", "-i", f"color=size=160x90:rate=30:duration=1:color={color}",
+                  "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                  "-c:v", "libx264", "-c:a", "aac", d / "video.mp4"])
+            info = dict(name=f"{key}.mp4", duration=1, size=[160, 90], sourceSize=[160, 90],
+                        quality="compact", corners=None, initial=[0, 0], height=720,
+                        rallies=[dict(start=0, end=1, winner="", land=None, verified=False)],
+                        points=[], xyz=[], cuts=[], fps=30, doubles=False)
+            v.save(d / "analysis.json", workflow.prepare(info, new=True))
+            projects.append((key, d))
+        # Wrong dimensions must be rejected before any output is written.
+        first = projects[0][1]
+        info = server.load(first)
+        info["size"] = [320, 180]
+        v.save(first / "analysis.json", info)
+        status, _, body = self.request("/api/collections", "POST",
+                                       json.dumps({"name": "合集", "items": [
+                                           {"project": "proja", "rally": "r1"},
+                                           {"project": "projb", "rally": "r1"}]}))
+        self.assertEqual(status, 200, body)
+        cid = json.loads(body)["id"]
+        status, _, body = self.request(f"/api/collections/{cid}/export", "POST", json.dumps({"overlay": False}))
+        self.assertEqual(status, 400, body)
+        self.assertIn("分辨率", json.loads(body)["error"])
+        # Restore equal specs and verify export contains both clips in requested order.
+        info = server.load(first)
+        info["size"] = [160, 90]
+        info["sourceSize"] = [160, 90]
+        info["quality"] = "compact"
+        v.save(first / "analysis.json", info)
+        restored = server.load(first)
+        self.assertEqual((media.size(restored), restored["fps"]), ([160, 90], 30))
+        status, _, body = self.request(f"/api/collections/{cid}/export", "POST", json.dumps({"overlay": False}))
+        self.assertEqual(status, 200, body)
+        out = self.root / cid / "rallies.mp4"
+        self.assertTrue(out.is_file())
+        cap = v.capture(out)
+        try:
+            self.assertAlmostEqual(cap.get(v.cv.CAP_PROP_FRAME_COUNT), 60, delta=2)
+        finally:
+            cap.release()
+        raw = subprocess.check_output([v.FF, "-v", "error", "-i", str(out), "-vf",
+                                       r"select=eq(n\,5)+eq(n\,55),scale=1:1", "-f", "rawvideo",
+                                       "-pix_fmt", "rgb24", "-"])
+        self.assertGreater(raw[0], raw[1] + 30)
+
+    @unittest.skipUnless(v.FF, "FFmpeg not installed")
+    def test_collection_export_tolerates_missing_size_metadata(self):
+        from shuttle.core import workflow
+        projects = []
+        for key, color in [("missinga", "green"), ("missingb", "yellow")]:
+            d = self.root / key
+            d.mkdir()
+            v.ff(["-f", "lavfi", "-i", f"color=size=160x90:rate=30:duration=1:color={color}",
+                  "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                  "-c:v", "libx264", "-c:a", "aac", d / "video.mp4"])
+            info = dict(name=f"{key}.mp4", duration=1, corners=None, initial=[0, 0], height=720,
+                        rallies=[dict(start=0, end=1, winner="", land=None, verified=False)],
+                        points=[], xyz=[], cuts=[], fps=30, doubles=False)
+            v.save(d / "analysis.json", workflow.prepare(info, new=True))
+            projects.append(d)
+        status, _, body = self.request("/api/collections", "POST",
+                                       json.dumps({"name": "旧记录合集", "items": [
+                                           {"project": "missinga", "rally": "r1"},
+                                           {"project": "missingb", "rally": "r1"}]}))
+        self.assertEqual(status, 200, body)
+        cid = json.loads(body)["id"]
+        status, _, body = self.request(f"/api/collections/{cid}/export", "POST", json.dumps({"overlay": False}))
+        self.assertEqual(status, 200, body)
+        out = self.root / cid / "rallies.mp4"
+        self.assertTrue(out.is_file())
+        cap = v.capture(out)
+        try:
+            self.assertAlmostEqual(cap.get(v.cv.CAP_PROP_FRAME_COUNT), 60, delta=2)
+        finally:
+            cap.release()
+
     def test_audio_filter_applies_only_when_requested(self):
         from shuttle.core import workflow
         info = dict(quality="proxy", size=[640, 360], sourceSize=[1280, 720])

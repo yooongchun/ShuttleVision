@@ -365,9 +365,9 @@ def cards(pen, frame, start, tracks, launches, doubles, fps):
 
 
 def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
-           *, first=0, stop=None, index=None, denoise=False):
+           *, first=0, stop=None, index=None, denoise=False, audio_rate=None):
     """Render just one selected interval, keeping absolute frame indices."""
-    w, h = media.size(info) if info.get("size") else media.dimensions(src)
+    w, h = media.size(info, src)
     w, h = w - w % 2, h - h % 2
     fps = info["fps"]
     stop = round(info["duration"] * fps) if stop is None else stop
@@ -430,6 +430,8 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
     ]
     if audio:
         cmd += ["-af", audio]
+    if audio_rate:
+        cmd += ["-ar", str(audio_rate), "-ac", "2"]
     cmd += [str(dest)]
     with original.frames(first, stop) as frames, subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         for f, raw in enumerate(frames, first):

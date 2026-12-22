@@ -37,8 +37,15 @@ def master(d, info):
     return d / "video.mp4"
 
 
-def size(info):
-    return info["sourceSize"] if info.get("quality") == "proxy" else info["size"]
+def size(info, path=None):
+    """Return the export resolution, deriving it from the media if metadata is absent."""
+    key = "sourceSize" if info.get("quality") == "proxy" else "size"
+    value = info.get(key)
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return value
+    if path is not None:
+        return dimensions(path)
+    raise ValueError("项目记录缺少视频分辨率信息")
 
 
 def audio_filters(info, first=None, stop=None, *, denoise=False):
@@ -149,7 +156,7 @@ def inference_video(d, info):
     path = master(d, info)
     if info.get("quality") != "proxy":
         return path
-    w, h = size(info)
+    w, h = size(info, path)
     return Original(
         path, info["fps"], w - w % 2, h - h % 2,
         round(info["duration"] * info["fps"]), d / "video.mp4",

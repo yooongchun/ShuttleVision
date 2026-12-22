@@ -9,11 +9,12 @@ import re
 import argparse
 import uuid
 import traceback
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-from .core import vision as v, camera, workflow, media
+from .core import vision as v, camera, workflow, media, collection
 from .engines import tracknet, players
 from .runtime_paths import sha256_file
 
@@ -271,6 +272,73 @@ def edit(d, patch):
     return a
 
 
+def _overlay_context(d, info, a, player):
+    pose_file = d / "players.json"
+    if not pose_file.is_file():
+        return (), (), ()
+    from .core.analysis import analyse as summarise
+
+    pose = load_pose(d, info)
+    report = summarise(a, pose)
+    # report["players"] is 0 when the pose no longer matches the calibration.
+    if not report["players"]:
+        return (), (), ()
+    tracks = []
+    floors = []
+    for i, rows in enumerate(pose["tracks"]):
+        visible = rows if player in ("all", str(i)) else []
+        tracks.append({row[0]: row[4] for row in visible})
+        floors.append({row[0]: row[1:3] for row in visible})
+    launches = sorted(
+        (
+            (q["frame"], q["launch"], q["player"])
+            for r in report["rallies"]
+            for q in r["shots"]
+        ),
+        key=lambda q: q[0],
+    )
+    return launches, tracks, floors
+
+
+def _encode_part(src, dest, info, start, end, *, overlay, quality,
+                 launches=(), tracks=(), floors=(), index=0, denoise=False,
+                 audio_rate=None):
+    fps = info["fps"]
+    first, stop = round(start * fps), round(end * fps)
+    stop = max(first + 1, stop)
+    if overlay:
+        from .engines.annotated import encode
+
+        encode(src, dest, info, launches, tracks, floors, quality["overlay"],
+               first=first, stop=stop, index=index, denoise=denoise,
+               audio_rate=audio_rate)
+        return (stop - first) / fps
+    args, filters = media.video_input(src, fps, first, stop)
+    audio = media.audio_filters(info, first / fps, stop / fps, denoise=denoise)
+    cmd = [
+        *args, "-map", "0:v:0", "-map", "0:a:0?", "-vf", filters,
+        "-c:v", "libx264", "-threads", "4", "-preset", "veryfast",
+        "-pix_fmt", "yuv420p", "-crf", quality["export"], "-c:a", "pcm_s16le",
+    ]
+    if audio:
+        cmd += ["-af", audio]
+    if audio_rate:
+        cmd += ["-ar", str(audio_rate), "-ac", "2"]
+    v.ff([*cmd, dest])
+    return (stop - first) / fps
+
+
+def _concat_clips(d, manifest, target):
+    listing = d / "clips.txt"
+    listing.write_text("".join(manifest), encoding="ascii")
+    v.ff(
+        [
+            "-f", "concat", "-safe", "1", "-i", listing, "-c:v", "copy",
+            "-c:a", "aac", "-movflags", "+faststart", target,
+        ]
+    )
+
+
 def export(d, overlay=False, selected_only=False, layers=None, player="all",
            denoise=None):
     info = load(d)
@@ -287,82 +355,105 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all",
     clips = []
     src = media.master(d, a)
     target = d / ("highlight.mp4" if overlay else "rallies.mp4")
-    # Each part starts on its own accurately decoded frame. Concatenate local names only.
     try:
-        if overlay:
-            from .engines.annotated import encode
-
-            launches = []
-            tracks = []
-            floors = []
-            pose_file = d / "players.json"
-            if pose_file.is_file():
-                from .core.analysis import analyse as summarise
-
-                pose = load_pose(d, info)
-                report = summarise(a, pose)
-                # report["players"] is 0 when the pose no longer matches the calibration.
-                if report["players"]:
-                    # Keep identity indices stable when showing just one player.
-                    for i, rows in enumerate(pose["tracks"]):
-                        visible = rows if player in ("all", str(i)) else []
-                        tracks.append({row[0]: row[4] for row in visible})
-                        floors.append({row[0]: row[1:3] for row in visible})
-                    launches = sorted(
-                        (
-                            (q["frame"], q["launch"], q["player"])
-                            for r in report["rallies"]
-                            for q in r["shots"]
-                        ),
-                        key=lambda q: q[0],
-                    )
-        fps = a["fps"]
+        launches, tracks, floors = (
+            _overlay_context(d, info, a, player) if overlay else ((), (), ())
+        )
         manifest = []
         for i, (start, end) in enumerate(workflow.clips(a, a["rallies"])):
-            # Avoid AAC encoder padding at every cut. Encode audio once at final mux.
             name = d / f"part{i}.mov"
             clips.append(name)
-            first, stop = round(start * fps), round(end * fps)
-            stop = max(first + 1, stop)
-            manifest.append(f"file {name.name}\nduration {(stop-first)/fps:.9f}\n")
-            if overlay:
-                encode(src, name, a, launches, tracks, floors, quality["overlay"],
-                       first=first, stop=stop, index=i,
-                       denoise=bool(a.get("audio_denoise")))
-                continue
-            args, filters = media.video_input(src, fps, first, stop)
-            audio = media.audio_filters(a, first / fps, stop / fps,
-                                        denoise=bool(a.get("audio_denoise")))
-            cmd = [
-                *args, "-map", "0:v:0", "-map", "0:a:0?", "-vf", filters,
-                "-c:v", "libx264", "-threads", "4", "-preset", "veryfast",
-                "-pix_fmt", "yuv420p", "-crf", quality["export"], "-c:a", "pcm_s16le",
-            ]
-            if audio:
-                cmd += ["-af", audio]
-            v.ff([*cmd, name])
-        listing = d / "clips.txt"
-        listing.write_text("".join(manifest), encoding="ascii")
-        v.ff(
-            [
-                "-f",
-                "concat",
-                "-safe",
-                "1",
-                "-i",
-                listing,
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-movflags",
-                "+faststart",
-                target,
-            ]
-        )
+            duration = _encode_part(
+                src, name, a, start, end, overlay=overlay, quality=quality,
+                launches=launches, tracks=tracks, floors=floors, index=i,
+                denoise=bool(a.get("audio_denoise")),
+            )
+            manifest.append(f"file {name.name}\nduration {duration:.9f}\n")
+        _concat_clips(d, manifest, target)
     finally:
         for p in clips:
             p.unlink(missing_ok=True)
+
+
+def export_collection(d, overlay=False, layers=None, denoise=None):
+    col = collection.load_collection(d)
+    if not col or not col["items"]:
+        raise ValueError("合集为空")
+    entries = []
+    for item in col["items"]:
+        project_dir = v.DATA / item["project"]
+        if not (project_dir / "analysis.json").is_file():
+            raise ValueError(f"合集引用的源项目不存在：{item['project'][:8]}")
+        info = load(project_dir)
+        rally = collection.resolve_rally(info, item)
+        if rally is None:
+            raise ValueError(f"合集引用的回合不存在：{item['project'][:8]} / {item['rally']}")
+        entries.append((project_dir, info, rally, item))
+    def asset_size(project_dir, info):
+        return list(media.size(info, media.master(project_dir, info)))
+
+    first_size = asset_size(entries[0][0], entries[0][1])
+    first_fps = entries[0][1]["fps"]
+    for project_dir, info, rally, item in entries[1:]:
+        if asset_size(project_dir, info) != first_size or abs(info["fps"] - first_fps) > 1e-6:
+            raise ValueError("合集内源视频需具有相同的导出分辨率和帧率")
+    clips = []
+    target = d / ("highlight.mp4" if overlay else "rallies.mp4")
+    try:
+        manifest = []
+        for i, (project_dir, info, rally, item) in enumerate(entries):
+            a = {**info, "rallies": [rally]}
+            if layers is not None:
+                a["layers"] = layers
+            if denoise is not None:
+                a["audio_denoise"] = _read_flag(denoise)
+            quality = v.QUALITY[a.get("quality", "compact")]
+            src = media.master(project_dir, info)
+            start, end = next(workflow.clips(a, a["rallies"]))
+            name = d / f"part{i}.mov"
+            clips.append(name)
+            launches, tracks, floors = (
+                _overlay_context(project_dir, info, a, "all") if overlay else ((), (), ())
+            )
+            duration = _encode_part(
+                src, name, a, start, end, overlay=overlay, quality=quality,
+                launches=launches, tracks=tracks, floors=floors, index=0,
+                denoise=bool(a.get("audio_denoise")), audio_rate=48000,
+            )
+            manifest.append(f"file {name.name}\nduration {duration:.9f}\n")
+        _concat_clips(d, manifest, target)
+    finally:
+        for p in clips:
+            p.unlink(missing_ok=True)
+
+
+def collection_projects():
+    projects = {}
+    for path in v.DATA.glob("*/analysis.json"):
+        try:
+            projects[path.parent.name] = load(path.parent)
+        except Exception:
+            continue
+    return projects
+
+
+def collection_summary(d, projects=None):
+    col = collection.load_collection(d)
+    if not col:
+        raise ValueError("合集不存在")
+    if projects is None:
+        projects = collection_projects()
+    return collection.summary(col, projects)
+
+
+def collection_list():
+    projects = collection_projects()
+    out = []
+    for path in sorted(v.DATA.glob("*/collection.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        col = collection.load_collection(path.parent)
+        if col:
+            out.append(collection.summary(col, projects))
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -485,6 +576,7 @@ class Handler(BaseHTTPRequestHandler):
             if not post and path in (
                 "/",
                 "/js/app.js",
+                "/js/collection.js",
                 "/js/court.js",
                 "/js/players.js",
                 "/js/footheat.js",
@@ -590,6 +682,62 @@ class Handler(BaseHTTPRequestHandler):
                     target=analyse, args=(d, name, "proxy"), kwargs={"source": src}, daemon=True
                 ).start()
                 return self.send(d.name)
+            if path == "/api/collections" and not post:
+                return self.send(collection_list())
+            if path == "/api/collections" and post:
+                if not 0 < n <= 20000:
+                    raise ValueError("合集参数无效")
+                try:
+                    request = json.loads(self.rfile.read(n))
+                except ValueError as exc:
+                    raise ValueError("合集参数无效") from exc
+                if not isinstance(request, dict):
+                    raise ValueError("合集参数无效")
+                cid = collection.collection_id()
+                cd = v.DATA / cid
+                cd.mkdir()
+                data = collection.save_collection(cd, request)
+                return self.send(collection.summary(data, collection_projects()))
+            cm = re.fullmatch(r"/api/collections/([0-9a-f]{32})", path)
+            if cm:
+                cd = v.DATA / cm[1]
+                if not post:
+                    if not collection.collection_path(cd).is_file():
+                        raise ValueError("合集不存在")
+                    return self.send(collection_summary(cd))
+                if not 0 < n <= 20000:
+                    raise ValueError("合集参数无效")
+                try:
+                    request = json.loads(self.rfile.read(n))
+                except ValueError as exc:
+                    raise ValueError("合集参数无效") from exc
+                if not isinstance(request, dict):
+                    raise ValueError("合集参数无效")
+                data = collection.load_collection(cd)
+                if not data:
+                    raise ValueError("合集不存在")
+                if "name" in request:
+                    data["name"] = collection.normalize_name(request["name"])
+                if "items" in request:
+                    data["items"] = request["items"]
+                data["updated"] = time.time()
+                saved = collection.save_collection(cd, data)
+                return self.send(collection.summary(saved, collection_projects()))
+            cem = re.fullmatch(r"/api/collections/([0-9a-f]{32})/export", path)
+            if cem and post:
+                if n > 1024:
+                    raise ValueError("导出选项无效")
+                config = json.loads(self.rfile.read(n)) if n else {}
+                if isinstance(config, list):
+                    config = {"layers": config}
+                cd = v.DATA / cem[1]
+                if not collection.collection_path(cd).is_file():
+                    raise ValueError("合集不存在")
+                with lock:
+                    export_collection(cd, overlay=bool(config.get("overlay", True)),
+                                      layers=config.get("layers"),
+                                      denoise=config.get("denoise"))
+                return self.send(True)
             m = re.fullmatch(
                 r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|video-denoised\.mp4|source-denoised\.mp4|audio-denoise|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|insights|clips\.mp4)",
                 path,

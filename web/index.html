@@ -38,6 +38,7 @@
             <span>本地项目</span>
             <select id="library" aria-label="本地比赛记录"></select>
           </label>
+          <button type="button" id="collections" class="toolToggle">合集</button>
           <button type="button" id="importVideo" class="lime importBtn">＋ 导入视频</button>
           <input id="file" type="file" hidden accept="video/mp4,.mp4" />
         </div>
@@ -284,6 +285,34 @@
         </div>
       </div>
     </dialog>
+    <dialog id="collectionDialog" class="modal collectionModal">
+      <div class="modalHead">
+        <div>
+          <span class="eyebrow">多源合集</span>
+          <h2>合集与导出</h2>
+        </div>
+        <button type="button" id="collectionClose" class="iconButton closeButton" aria-label="关闭合集窗口">✕</button>
+      </div>
+      <p class="modalLead">从不同源项目的回合筛选页把需要的回合加入合集，再按列表顺序导出为一个视频。</p>
+      <div class="collectionToolbar">
+        <label class="importField" for="collectionSelect">当前合集</label>
+        <select id="collectionSelect" aria-label="选择合集"></select>
+        <button type="button" id="collectionNew">＋ 新建合集</button>
+      </div>
+      <div class="collectionNameRow">
+        <label for="collectionName">合集名称</label>
+        <input id="collectionName" type="text" maxlength="80" placeholder="例如 周末比赛合集" />
+      </div>
+      <div id="collectionSummary" class="collectionSummary"></div>
+      <div id="collectionItems" class="collectionItems"></div>
+      <div id="collectionEmpty" class="sel-empty" hidden>当前合集还没有回合。请先到某个项目的「回合筛选」页，勾选回合并点击「加入合集」。</div>
+      <div class="collectionActions">
+        <label class="sel-denoise-opt"><input type="checkbox" id="collectionDenoise" /> 音频降噪</label>
+        <div class="space"></div>
+        <button type="button" id="collectionSave">保存合集</button>
+        <button type="button" id="collectionExport" class="lime">导出合集视频</button>
+      </div>
+    </dialog>
     <dialog id="busy" class="modal busyModal">
       <div class="busyHead">
         <span class="spinner" aria-hidden="true"></span>
@@ -316,6 +345,7 @@
     <script src="/js/insights.js"></script>
     <script src="/js/selection.js"></script>
     <script src="/js/workflow.js"></script>
+    <script src="/js/collection.js"></script>
     <script src="/js/app.js"></script>
   </body>
 </html>

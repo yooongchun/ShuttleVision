@@ -78,6 +78,15 @@ async function init(target) {
   main.hidden = !list.length;
   $('export').disabled = !list.length;
   if (list.length) await load(target || list[0].id);
+  await refreshCollectionButton();
+}
+async function refreshCollectionButton() {
+  try {
+    const list = await api('api/collections');
+    const count = list.reduce((n, c) => n + (c.items?.length || 0), 0);
+    const btn = $('collections');
+    if (btn) btn.textContent = count ? `合集 · ${count}` : '合集';
+  } catch (e) {}
 }
 async function load(target) {
   busy('加载回放…');

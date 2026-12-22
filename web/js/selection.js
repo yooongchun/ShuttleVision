@@ -341,6 +341,7 @@ function clearOutsideLanding(r, fps) {
       <div class="taskButtons">
         <span class="sel-save" role="status" data-ref="saveStatus">已保存</span>
         <button type="button" class="sel-btn" data-act="retry" hidden>重试保存</button>
+        <button type="button" class="sel-btn" data-act="collection" title="把当前勾选的回合加入多源合集">加入合集</button>
         <button type="button" class="sel-btn" data-act="export">导出纯净视频</button>
         <button type="button" class="sel-btn lime" data-act="confirm">确认并进入球路分析 →</button>
       </div>
@@ -601,6 +602,9 @@ function clearOutsideLanding(r, fps) {
       case 'confirm':
         doConfirm();
         break;
+      case 'collection':
+        addToCollection();
+        break;
       case 'export':
         openExport();
         break;
@@ -649,6 +653,7 @@ function clearOutsideLanding(r, fps) {
     refs.saveStatus.title = saveError ? errMsg(saveError) : text;
     if (refs.act.retry) refs.act.retry.hidden = !saveError;
     if (refs.act.confirm) refs.act.confirm.disabled = state.busy || !st.count;
+    if (refs.act.collection) refs.act.collection.disabled = state.busy || !st.count;
     if (refs.act.export) refs.act.export.disabled = state.busy || !st.count;
     if (refs.act.exportGo) refs.act.exportGo.disabled = state.busy;
     if (refs.exportBar) refs.exportBar.hidden = !state.exportOpen;
@@ -935,6 +940,7 @@ function clearOutsideLanding(r, fps) {
     setDisabled(refs.act.undo, !state.undo.length);
     section.querySelectorAll('[data-nudge]').forEach((b) => setDisabled(b, !has));
     setDisabled(refs.act.confirm, state.busy || !state.rallies.some((r) => r.selected));
+    setDisabled(refs.act.collection, state.busy || !state.rallies.some((r) => r.selected));
     setDisabled(refs.act.export, state.busy || !state.rallies.some((r) => r.selected));
     setDisabled(refs.act.exportGo, state.busy);
   }
@@ -1710,6 +1716,23 @@ function clearOutsideLanding(r, fps) {
       renderHead();
       syncButtons();
     }
+  }
+  function addToCollection() {
+    if (state.busy) return;
+    withBusy(async () => {
+      const ok = await flush();
+      if (!ok) throw new Error('仍有修改未保存成功，请重试保存');
+      const chosen = state.rallies.filter((r) => r.selected);
+      if (!chosen.length) throw new Error('请先勾选要加入合集的回合');
+      const fn = window.collectionUI && window.collectionUI.addRallies;
+      if (typeof fn !== 'function') throw new Error('合集接口不可用');
+      await fn(state.id, (typeof data !== 'undefined' && data.name) || state.id, chosen.map((r) => ({
+        project: state.id,
+        rally: r.uid,
+        aliases: [],
+      })));
+      notify(`已加入合集：${chosen.length} 个回合`);
+    });
   }
   function doConfirm() {
     if (state.busy) return;
