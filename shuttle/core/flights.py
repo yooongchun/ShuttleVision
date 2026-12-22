@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from vision import nframes, pace
+from .vision import nframes, pace
 
 
 def launch_speed(event, following, end, observations, cuts, projection, fps):

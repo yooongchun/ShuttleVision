@@ -12,8 +12,8 @@ import os
 from pathlib import Path
 import sys
 
-import vision as v
-from vision import cv, np
+from ..core import vision as v
+from ..core.vision import cv, np
 
 KINDS = ("singles", "doubles")
 LABELS = {0: "pickball", 1: "playball", 2: "transition"}
@@ -118,7 +118,7 @@ def _prepare(frame, crop=None):
 
 def _sample_frames(video, progress=None):
     """Yield (time, frame) at ~6 fps. Use FFmpeg seek/fps pass when available."""
-    import media
+    from ..core import media
     cap = v.capture(video)
     try:
         n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
@@ -220,7 +220,7 @@ def auto_kind(video, info=None):
     if info and info.get("doubles") is True:
         return "doubles"
     try:
-        import players
+        from . import players
         if not players.MODEL.is_file():
             return "singles"
         net = v.load_net(players.MODEL, players.SHA)

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { readFileSync } = require('node:fs');
 const editor = { window: {} };
-vm.runInNewContext(readFileSync(require.resolve('../web/selection.js'), 'utf8'), editor);
+vm.runInNewContext(readFileSync(require.resolve('../web/js/selection.js'), 'utf8'), editor);
 
 function rally(uid, start, end, selected = false) {
   return { uid, start, end, selected, verified: false, land: null };

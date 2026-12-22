@@ -4,8 +4,8 @@ import sys
 import hashlib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runtime_paths import WORK, MODELS
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from shuttle.runtime_paths import WORK, MODELS
 import numpy as np
 
 sys.path.append(str(WORK / "pose/pylibs"))
@@ -43,7 +43,7 @@ del g.value_info[:]
 onnx.checker.check_model(m)
 out = MODELS / "tracknet3_cpu.onnx"
 out.parent.mkdir(parents=True, exist_ok=True)
-from tracknet import DIGEST
+from shuttle.engines.tracknet import DIGEST
 
 payload = m.SerializeToString()
 if hashlib.sha256(payload).hexdigest() != DIGEST:

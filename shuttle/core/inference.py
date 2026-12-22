@@ -8,7 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-LOCAL = Path(__file__).resolve().parent / "tools" / "intel"
+from ..runtime_paths import ROOT
+
+LOCAL = ROOT / "tools" / "intel"
 if LOCAL.is_dir():
     sys.path.append(str(LOCAL))
 

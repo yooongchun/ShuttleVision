@@ -52,4 +52,4 @@ jobs:
           .venv/bin/python -I -m unittest discover -s tests -v
       - name: Browser script syntax
         shell: bash
-        run: for file in web/*.js; do node --check "$file" || exit 1; done
+        run: for file in web/js/*.js; do node --check "$file" || exit 1; done

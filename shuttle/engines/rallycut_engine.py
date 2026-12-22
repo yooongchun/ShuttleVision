@@ -5,11 +5,10 @@ installed. On any failure the caller keeps the existing ball-tracker rallies.
 """
 
 import os
-import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+from ..runtime_paths import ROOT
+
 MODEL = ROOT / "models" / "yolov8n-pose" / "model.onnx"
 
 
@@ -20,7 +19,7 @@ def _ensure_ffmpeg():
     through runtime_paths.find_ffmpeg() (imageio-ffmpeg), so we symlink it into
     WORK/encoder (the project's convention) and prepend that to PATH.
     """
-    from runtime_paths import WORK, find_ffmpeg
+    from ..runtime_paths import WORK, find_ffmpeg
 
     ff = find_ffmpeg()
     if not ff:

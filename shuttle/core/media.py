@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-import vision as v
-from vision import cv, np
+from . import vision as v
+from .vision import cv, np
 
 
 def dimensions(path):

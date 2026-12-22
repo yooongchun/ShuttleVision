@@ -15,8 +15,7 @@ import json
 import math
 from pathlib import Path
 
-import vision as v
-import media
+from ..core import vision as v, media
 
 CACHE_VERSION = 1
 KINDS = ("tracknet", "pose")
@@ -199,7 +198,7 @@ def _plan(d, info, selected, force, kind, lead, align=None):
 
 
 def _merge_tracknet(d, info, report, selected, force):
-    import tracknet
+    from . import tracknet
 
     video = media.inference_video(d, info)
     base = info.get("baseline", info["points"])
@@ -320,7 +319,7 @@ def _merge_tracknet(d, info, report, selected, force):
 
 
 def _merge_pose(d, info, report, force):
-    import players
+    from . import players
 
     fps = info["fps"]
     video = media.inference_video(d, info)
@@ -438,7 +437,7 @@ def run(d, info, kind, report, force_ids=()):
     if kind == "tracknet":
         if not (d / "video.mp4").is_file():
             raise ValueError("缺少回放副本")
-        import tracknet
+        from . import tracknet
 
         if not tracknet.MODEL.is_file():
             raise ValueError("缺少 TrackNet 模型")
@@ -446,7 +445,7 @@ def run(d, info, kind, report, force_ids=()):
         report(100, "已选回合球路分析完成")
         return info, None
 
-    import players
+    from . import players
 
     if not info.get("corners"):
         raise ValueError("请先标定球场")

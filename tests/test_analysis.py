@@ -6,9 +6,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import vision as v
-import tracknet
-import players
+from shuttle.core import vision as v
+from shuttle.engines import tracknet, players
 
 
 class AnalysisTests(unittest.TestCase):

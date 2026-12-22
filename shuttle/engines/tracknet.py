@@ -5,10 +5,9 @@ import math
 import os
 import sys
 import time
-from inference import progress
-import media
-import vision as v
-from vision import cv, np, nframes, pace
+from ..core.inference import progress
+from ..core import media, vision as v
+from ..core.vision import cv, np, nframes, pace
 
 MODEL = v.MODELS / "tracknet3_cpu.onnx"
 DIGEST = "402e5bff413ec48538eef1d8bb9ef80458756bc6a81ec006ce6f5f8bd716e3eb"

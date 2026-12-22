@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
-const code = readFileSync(require.resolve('../web/footheat.js'), 'utf8');
-const players = readFileSync(require.resolve('../web/players.js'), 'utf8');
+const code = readFileSync(require.resolve('../web/js/footheat.js'), 'utf8');
+const players = readFileSync(require.resolve('../web/js/players.js'), 'utf8');
 const center = 170 * 180 + 90;
 
 class Path2D {

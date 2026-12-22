@@ -16,7 +16,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from runtime_paths import ROOT, MODELS
+from ..runtime_paths import ROOT, MODELS
 
 TRACKNET_URL = (
     "https://huggingface.co/jinergenkai/badminton-analysis-web/resolve/"
@@ -179,7 +179,7 @@ def ensure_tracknet(report=lambda s: None):
         report("  缺少 onnx，无法转换。请先安装: pip install onnx==1.23.2")
         return False
     report("转换 TrackNetV3 ONNX ...")
-    ok = _run(py, ROOT / "prepare_model.py", src, report=report)
+    ok = _run(py, ROOT / "shuttle" / "setup" / "prepare_model.py", src, report=report)
     if ok:
         report("TrackNetV3: OK")
     return ok
@@ -203,7 +203,7 @@ def ensure_huji(report=lambda s: None):
         report("Huji 回合分类器: 已安装")
         return True
     try:
-        from runtime_paths import WORK
+        from ..runtime_paths import WORK
         if (WORK / "ncnn").is_dir() and not _venv_has("ncnn"):
             report("  ncnn 本地目录可用，但 --check 建议在 .venv 安装 ncnn")
     except Exception:
@@ -226,7 +226,7 @@ def ensure_inpaintnet(report=lambda s: None):
     if not py.is_file() or not _venv_has("torch"):
         report(
             "InpaintNet (轨迹补全): 需要 PyTorch 才能从 .pt 转换。"
-            "跳过；可稍后 `pip install torch` 再运行 prepare_inpaint.py。"
+            "跳过；可稍后 `pip install torch` 再运行 shuttle/setup/prepare_inpaint.py。"
         )
         return False
     pt = MODELS / "source" / "InpaintNet_best.pt"
@@ -249,7 +249,7 @@ def ensure_inpaintnet(report=lambda s: None):
             report(f"  解压失败: {exc}")
             return False
     report("转换 InpaintNet ONNX ...")
-    ok = _run(py, ROOT / "prepare_inpaint.py", pt, report=report)
+    ok = _run(py, ROOT / "shuttle" / "setup" / "prepare_inpaint.py", pt, report=report)
     if ok:
         report("InpaintNet (轨迹补全): OK")
     return ok
@@ -259,7 +259,7 @@ def fetch_all(report=lambda s: None):
     """Download and convert every optional model; never raises on network errors."""
     report("=== 可选模型 ===")
     try:
-        import model_store
+        from . import model_store
 
         used = model_store.download_models(report)
     except Exception as exc:

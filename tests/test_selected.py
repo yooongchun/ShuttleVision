@@ -9,10 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import vision as v
-import tracknet
-import players
-import selected_inference
+from shuttle.core import vision as v
+from shuttle.engines import tracknet, players, selected_inference
 
 
 CORNERS = [[360, 150], [920, 150], [1200, 650], [80, 650]]

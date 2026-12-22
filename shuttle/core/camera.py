@@ -1,8 +1,8 @@
 """Court proposals and camera motion compensation in normalized replay pixels."""
 
 import numpy as np
-import vision as v
-from vision import cv
+from . import vision as v
+from .vision import cv
 
 
 def propose(frame):

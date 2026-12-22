@@ -2,10 +2,9 @@
 
 import math
 import time
-from inference import progress
-import media
-import vision as v
-from vision import BASE_FPS, cv, np, nframes, pace
+from ..core.inference import progress
+from ..core import media, vision as v
+from ..core.vision import BASE_FPS, cv, np, nframes, pace
 
 MODEL = v.MODELS / "yolov8n-pose/model.onnx"
 SHA = "04f6d2416266f2aba6c5ba8b26de33ed9eba3279f972ac02e33f9f1366547586"
@@ -469,7 +468,7 @@ def build(info, raw, report):
     H, z = v.geometry(info["corners"], info["height"])
     camera = -np.linalg.solve(np.column_stack((H[:, :2], z)), H[:, 2])
     report(87, "剔除场外目标 · 关联近场与远场")
-    import camera as cam
+    from ..core import camera as cam
 
     mats = cam.matrices(info)
 

@@ -13,14 +13,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import vision as v
-import camera
-import workflow
-import media
-import tracknet
-import players
-from runtime_paths import sha256_file
+from .core import vision as v, camera, workflow, media
+from .engines import tracknet, players
+from .runtime_paths import sha256_file
 
 WEB = v.ROOT / "web"
 QUALITY_LABEL = {"proxy": "智能代理", "direct": "原片直读", "original": "原分辨率转码", "compact": "轻量压缩"}
@@ -35,7 +30,7 @@ thumb_slots = threading.Semaphore(2)
 
 def huji_engine_available():
     try:
-        import huji_engine
+        from .engines import huji_engine
         return all(huji_engine.available(kind) for kind in huji_engine.KINDS)
     except Exception:
         return False
@@ -44,7 +39,7 @@ def huji_engine_available():
 def huji_ready():
     """Models present and ncnn runtime can actually load a classifier."""
     try:
-        import huji_engine
+        from .engines import huji_engine
         if not all(huji_engine.available(kind) for kind in huji_engine.KINDS):
             return False
         huji_engine.self_check("singles")
@@ -105,7 +100,7 @@ def analyse_selected(d, job, kind, force):
                 report(60, "复用导入时的球影，拟合已选球路")
                 info["xyz"] = reconstruct_selected(info, info["corners"])
             else:
-                import selected_inference
+                from .engines import selected_inference
 
                 info, pose = selected_inference.run(d, info, kind, report, [force] if force else [])
                 if pose is not None:
@@ -178,7 +173,7 @@ def analyse(d, name, quality="proxy", *, source=None):
             rows = []
             engine = ""
             try:
-                import huji_engine
+                from .engines import huji_engine
 
                 def huji_report(t):
                     frac = min(1.0, t / max(1e-6, scan["duration"]))
@@ -193,7 +188,7 @@ def analyse(d, name, quality="proxy", *, source=None):
                 print(f"Huji 分类不可用，尝试 RallyCut：{exc}", file=sys.stderr)
             if not rows:
                 try:
-                    import rallycut_engine
+                    from .engines import rallycut_engine
 
                     def rc_report(t):
                         frac = min(1.0, t / max(1e-6, scan["duration"]))
@@ -295,14 +290,14 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all",
     # Each part starts on its own accurately decoded frame. Concatenate local names only.
     try:
         if overlay:
-            from annotated import encode
+            from .engines.annotated import encode
 
             launches = []
             tracks = []
             floors = []
             pose_file = d / "players.json"
             if pose_file.is_file():
-                from analysis import analyse as summarise
+                from .core.analysis import analyse as summarise
 
                 pose = load_pose(d, info)
                 report = summarise(a, pose)
@@ -489,16 +484,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not post and path in (
                 "/",
-                "/app.js",
-                "/court.js",
-                "/players.js",
-                "/footheat.js",
-                "/workflow.js",
-                "/selection.js",
-                "/selection.css",
-                "/insights.js",
-                "/insights.css",
-                "/app.css",
+                "/js/app.js",
+                "/js/court.js",
+                "/js/players.js",
+                "/js/footheat.js",
+                "/js/workflow.js",
+                "/js/selection.js",
+                "/css/selection.css",
+                "/js/insights.js",
+                "/css/insights.css",
+                "/css/app.css",
             ):
                 return self.file(WEB / (path[1:] or "index.html"))
             if path == "/api" and not post:
@@ -607,7 +602,7 @@ class Handler(BaseHTTPRequestHandler):
                 if op == "status":
                     return self.send(status.get(d.name, dict(percent=-1, text="任务已中断")))
                 if op == "insights":
-                    from analysis import analyse as summarise
+                    from .core.analysis import analyse as summarise
 
                     info = load(d)
                     return self.send(summarise(workflow.active(info), load_pose(d, info)))

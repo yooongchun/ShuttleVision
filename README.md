@@ -20,7 +20,9 @@
 默认打开 <http://127.0.0.1:8765/>。三种脚本都支持 `--no-browser` 和 `--port 8766`，运行时保持终端开启，按 Ctrl+C 停止。也可使用已准备好依赖的解释器直接运行 `python -I launch.py --check` 和 `python -I launch.py`。
 
 ---
-**注意：使用者看前面内容即可，开发者可以看后面内容！**
+**！！！！！注意：使用者看前面内容即可，开发者可以看后面内容！！！！！！！**
+---
+
 ### 自检与迁移
 
 - 自检在临时目录创建带音频的短片，验证 H.264 / AAC 编码和 MP4 解码；对已安装的模型校验 SHA-256 并实际运行一次本地推理。未安装模型不妨碍快速分析和已保存结果回放。
@@ -99,7 +101,7 @@ Bucket 无需公开读：使用私有读权限和访问凭证即可。清单中�
 
 ```sh
 python -m pip install onnx==1.23.2
-python -I prepare_model.py models/source/tracknet3_fp16.onnx
+python -I shuttle/setup/prepare_model.py models/source/tracknet3_fp16.onnx
 ```
 
 参考 [TrackNetV3 原项目](https://github.com/qaz812345/TrackNetV3)。此转换版每次处理 8 帧，使用中值背景、RGB 归一化和零通道填充。模型和运动检测互补，候选帧数不是准确率。
@@ -114,7 +116,7 @@ InpaintNet 官方只发布 PyTorch 检查点（Google Drive），需要本地转
 python -m pip install torch onnx==1.23.2
 # 从 https://drive.google.com/file/d/1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA 下载
 # TrackNetV3_ckpts.zip 并解压得到 InpaintNet_best.pt，或直接让 --setup 尝试下载
-python -I prepare_inpaint.py path/to/InpaintNet_best.pt
+python -I shuttle/setup/prepare_inpaint.py path/to/InpaintNet_best.pt
 ```
 
 生成 `models/inpaintnet_cpu.onnx` 与 `models/inpaintnet.sha256`（运行时校验用）。因依赖 `torch` 体积较大，`--setup` 仅在虚拟环境已装 `torch` 时自动转换，否则跳过并提示手动完成。该图用 1D 卷积，仅通过 ONNX Runtime / OpenVINO 运行，不使用 OpenCV DNN。
@@ -131,23 +133,47 @@ python -I prepare_inpaint.py path/to/InpaintNet_best.pt
 
 ## 项目结构
 
-| 文件 | 职责 |
-| --- | --- |
-| `server.py` | 本地 HTTP 服务、任务、持久化、路径引用导入及导出 |
-| `media.py` | 解析项目代理视频与内部/外部原片路径 |
-| `workflow.py` / `web/workflow.js` | 项目步骤、选区、球员身份与旧记录兼容 |
-| `web/selection.js` / `web/selection.css` | 回合卡片、时长筛选和时间轴校正 |
-| `selected_inference.py` | 按选区执行精细推理与缓存 |
-| `fetch_models.py` / `launch.py` | 首次安装、可选模型下载与自检 |
-| `model_store.py` | OSS 模型上传、清单、下载校验与回退 |
-| `vision.py` | 转码、运动检测、回合切分、标定与三维拟合 |
-| `huji_engine.py` | Huji 回合分类器、NCNN 推理与时间窗合并 |
-| `rallycut_engine.py` | RallyCut 姿态/音频切分回退 |
-| `tracknet.py` / `prepare_model.py` / `prepare_inpaint.py` | 模型推理、融合及 ONNX 图转换 |
-| `players.py` | 运动员追踪、姿态与挥拍估计 |
-| `annotated.py` | 带标记的回放视频编码 |
-| `web/` | 原生 HTML、CSS、JavaScript 和 Canvas，无构建步骤 |
-| `tests/` | 使用合成输入的自动测试，无需私人视频或模型 |
+应用代码按职责放在 `shuttle/` 包中，根目录只保留启动入口和平台脚本：
+
+```text
+launch.py                 本地启动、安装、自检与模型命令入口
+Start.cmd / start.sh      三平台启动脚本
+shuttle/
+  runtime_paths.py        仓库根目录、数据/模型/工具目录与 FFmpeg 发现
+  server.py               本地 HTTP 服务、任务、持久化及导出
+  core/
+    vision.py             转码、运动检测、回合切分、标定与三维拟合
+    media.py              代理视频与内部/外部原片路径解析、按需降噪
+    workflow.py           项目步骤、选区、球员身份与旧记录兼容
+    analysis.py           运动/球路指标汇总
+    camera.py / flights.py / scoring.py / inference.py
+  engines/
+    tracknet.py           TrackNetV3/InpaintNet 推理、轨迹串联与融合
+    players.py            运动员追踪、姿态与挥拍估计
+    annotated.py          带标记的回放视频编码
+    huji_engine.py        Huji 回合分类器与时间窗合并
+    rallycut_engine.py    RallyCut 姿态/音频切分回退
+    selected_inference.py 按选区执行精细推理与缓存
+  setup/
+    fetch_models.py       首次安装与可选模型下载编排
+    model_store.py        OSS 模型上传、清单、下载校验与回退
+    prepare_model.py      TrackNetV3 ONNX 适配转换
+    prepare_inpaint.py    InpaintNet ONNX 转换
+web/
+  index.html              单页应用入口
+  css/                    app.css / selection.css / insights.css
+  js/                     app.js / workflow.js / selection.js / players.js ...
+tests/                    使用合成输入的自动测试，无需私人视频或模型
+data/                     运行时项目数据（不纳入版本控制）
+models/                   本机模型权重（不纳入版本控制）
+```
+
+常用入口：
+
+- 启动服务：`python -I launch.py` 或 `python -m shuttle`
+- 环境自检：`python -I launch.py --check`
+- 测试：`python -I -m unittest discover -s tests -v`
+- 前端语法检查：`for f in web/js/*.js; do node --check "$f"; done`
 
 运行测试：`python -I -m unittest discover -s tests -v`。未安装 FFmpeg 时会跳过转码测试。
 

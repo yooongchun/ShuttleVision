@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import model_store
-import runtime_paths as paths
+from shuttle.setup import model_store
+from shuttle import runtime_paths as paths
 
 
 class FakeResponse:
@@ -182,7 +182,7 @@ class ModelStoreTests(unittest.TestCase):
             model_store._validate_manifest({"schema": 0, "models": []})
 
     def test_fetch_all_uses_oss_and_falls_back_to_upstream(self):
-        import fetch_models
+        from shuttle.setup import fetch_models
 
         calls = []
         with (

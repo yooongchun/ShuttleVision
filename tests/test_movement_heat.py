@@ -10,10 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import annotated
-import server
-import vision as v
-import workflow
+from shuttle.engines import annotated
+from shuttle import server
+from shuttle.core import vision as v, workflow
 
 
 class FootHeatMathTests(unittest.TestCase):
@@ -105,7 +104,7 @@ class FootHeatExportTests(unittest.TestCase):
     def test_export_layer_accepts_footheat_and_rejects_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = self.make_project(Path(tmp))
-            with patch("annotated.encode") as encode, patch.object(v, "ff"):
+            with patch("shuttle.engines.annotated.encode") as encode, patch.object(v, "ff"):
                 server.export(d, overlay=True, layers=["footheat", "retain"])
             self.assertEqual(encode.call_args.args[2]["layers"], ["footheat", "retain"])
             with self.assertRaisesRegex(ValueError, "叠加内容"):
@@ -122,7 +121,7 @@ class FootHeatExportTests(unittest.TestCase):
                 with (
                     patch.object(v, "DATA", root),
                     patch.object(server, "HOST", f"127.0.0.1:{http.server_port}"),
-                    patch("annotated.encode") as encode,
+                    patch("shuttle.engines.annotated.encode") as encode,
                     patch.object(v, "ff"),
                 ):
                     connection = HTTPConnection("127.0.0.1", http.server_port, timeout=30)

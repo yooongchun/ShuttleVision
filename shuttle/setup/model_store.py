@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import shutil
 
-import runtime_paths as paths
+from .. import runtime_paths as paths
 
 MANIFEST_SCHEMA = 1
 DEFAULT_PREFIX = "shuttlevision/models"

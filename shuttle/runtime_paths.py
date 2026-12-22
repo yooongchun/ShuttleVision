@@ -7,7 +7,7 @@ import shutil
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "local.json"
 LOCAL = json.loads(CONFIG.read_text(encoding="utf-8-sig")) if CONFIG.is_file() else {}
 

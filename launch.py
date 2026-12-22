@@ -37,15 +37,14 @@ def setup():
         [str(PYTHON), "-I", "-m", "pip", "install", "onnx==1.23.2"],
         check=True,
     )
-    import fetch_models
+    from shuttle.setup import fetch_models
 
     fetch_models.fetch_all(print)
     return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), "--check"])
 
 
 def diagnostics(v):
-    import players
-    import tracknet
+    from shuttle.engines import players, tracknet
     import scipy
 
     print(f"{platform.system()} {platform.machine()} | Python {platform.python_version()}")
@@ -99,7 +98,7 @@ def diagnostics(v):
         print(f"{name} {net.backend} inference: OK")
         del net, pred
     try:
-        import huji_engine
+        from shuttle.engines import huji_engine
         if all(huji_engine.available(kind) for kind in huji_engine.KINDS):
             huji_engine.verify_models()
             for kind in huji_engine.KINDS:
@@ -149,7 +148,7 @@ def main():
     if args.upload_models:
         if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
             return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
-        import model_store
+        from shuttle.setup import model_store
 
         try:
             model_store.upload_models(print)
@@ -160,7 +159,7 @@ def main():
     if args.download_models:
         if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
             return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
-        import model_store
+        from shuttle.setup import model_store
 
         try:
             if not model_store.download_models(print):
@@ -173,7 +172,7 @@ def main():
     if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
         return subprocess.call([str(PYTHON), "-I", str(ROOT / "launch.py"), *sys.argv[1:]])
     try:
-        import vision as v
+        from shuttle.core import vision as v
     except ImportError as exc:
         raise SystemExit(f"依赖加载失败：{exc}。请先执行启动脚本的 --setup。") from exc
     if not v.FF or not os.access(v.FF, os.X_OK):
@@ -182,7 +181,7 @@ def main():
         )
     if args.check:
         return diagnostics(v)
-    import server
+    from shuttle import server
 
     server.main(args)
     return 0

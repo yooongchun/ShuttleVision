@@ -3,7 +3,7 @@
 Run once, with torch and onnx installed in the project interpreter:
 
     python -m pip install torch onnx==1.23.2
-    python -I prepare_inpaint.py path/to/InpaintNet_best.pt
+    python -I shuttle/setup/prepare_inpaint.py path/to/InpaintNet_best.pt
 
 Writes ``models/inpaintnet_cpu.onnx`` plus ``models/inpaintnet.sha256`` (the
 digest the runtime verifies against). The exported graph mirrors the official
@@ -17,8 +17,8 @@ import hashlib
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runtime_paths import MODELS
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from shuttle.runtime_paths import MODELS
 
 
 def build():
@@ -93,7 +93,7 @@ def build():
 
 def main():
     if len(sys.argv) != 2:
-        raise SystemExit("用法: python -I prepare_inpaint.py path/to/InpaintNet_best.pt")
+        raise SystemExit("用法: python -I shuttle/setup/prepare_inpaint.py path/to/InpaintNet_best.pt")
     src = Path(sys.argv[1])
     if not src.is_file():
         raise SystemExit(f"找不到检查点文件: {src}")

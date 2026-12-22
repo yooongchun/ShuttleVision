@@ -12,10 +12,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import runtime_paths as paths
-import server
-import media
-import vision as v
+from shuttle import runtime_paths as paths
+from shuttle import server
+from shuttle.core import media, vision as v
 
 
 class Paths(unittest.TestCase):
@@ -85,7 +84,7 @@ class Playback(unittest.TestCase):
             c.close()
 
     def test_selection_edit_and_reopen(self):
-        import workflow
+        from shuttle.core import workflow
         d = self.root / "sample"
         d.mkdir()
         rows = [dict(start=t, end=t + n, winner="", land=None, verified=False)
@@ -119,7 +118,7 @@ class Playback(unittest.TestCase):
         self.assertEqual(result["step"], 5)
 
     def test_review_export_respects_player_and_visible_layers(self):
-        import workflow
+        from shuttle.core import workflow
         d = self.root / "sample"
         d.mkdir()
         rows = [dict(start=0, end=15, winner="A", land=None, verified=False)]
@@ -128,8 +127,8 @@ class Playback(unittest.TestCase):
         v.save(d / "analysis.json", workflow.prepare(info, has_pose=True))
         v.save(d / "players.json", dict(tracks=[[[1, 0, -1, 0, []]], [[1, 0, 1, 0, []]]]))
         options = {"layers": ["bones", "retain"], "player": "1"}
-        with (patch("analysis.analyse", return_value={"players": 2, "rallies": []}),
-              patch("annotated.encode") as encode, patch.object(v, "ff")):
+        with (patch("shuttle.core.analysis.analyse", return_value={"players": 2, "rallies": []}),
+              patch("shuttle.engines.annotated.encode") as encode, patch.object(v, "ff")):
             status, _, _ = self.request("/sample/render", "POST", json.dumps(options), {"X-Selected": "1"})
         self.assertEqual(status, 200)
         rendered, _, tracks, floors = encode.call_args.args[2:6]
@@ -140,8 +139,8 @@ class Playback(unittest.TestCase):
 
         # The export dialog can omit the skeleton while keeping other overlays.
         options = {"layers": ["ball", "cards"], "player": "all", "denoise": False}
-        with (patch("analysis.analyse", return_value={"players": 2, "rallies": []}),
-              patch("annotated.encode") as encode, patch.object(v, "ff")):
+        with (patch("shuttle.core.analysis.analyse", return_value={"players": 2, "rallies": []}),
+              patch("shuttle.engines.annotated.encode") as encode, patch.object(v, "ff")):
             status, _, _ = self.request("/sample/render", "POST", json.dumps(options), {"X-Selected": "1"})
         self.assertEqual(status, 200)
         rendered = encode.call_args.args[2]
@@ -149,7 +148,7 @@ class Playback(unittest.TestCase):
         self.assertNotIn("bones", rendered["layers"])
 
     def test_audio_filter_applies_only_when_requested(self):
-        import workflow
+        from shuttle.core import workflow
         info = dict(quality="proxy", size=[640, 360], sourceSize=[1280, 720])
         self.assertEqual(
             media.audio_filters(info, 1.0, 2.0, denoise=True),

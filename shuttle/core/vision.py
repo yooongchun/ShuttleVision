@@ -8,7 +8,7 @@ import math
 import hashlib
 from fractions import Fraction
 
-from runtime_paths import DATA, LOCAL, ROOT, WORK, MODELS as MODELS, find_ffmpeg
+from ..runtime_paths import DATA, LOCAL, ROOT, WORK, MODELS as MODELS, find_ffmpeg
 
 if (WORK / "opencv").is_dir():
     sys.path.append(str(WORK / "opencv"))
@@ -61,7 +61,7 @@ def load_net(path, digest):
     payload = path.read_bytes()
     if hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError(f"{path.name} 权重校验失败")
-    from inference import Network
+    from .inference import Network
 
     return Network(payload, cv)
 
@@ -509,7 +509,7 @@ def reconstruct(info, corners):
     H, z = geometry(corners, info["height"])
     result = []
     groups = {}
-    from camera import stable
+    from .camera import stable
 
     for p in stable(info)["points"]:
         groups.setdefault(p[3], []).append(p[:3])
@@ -639,8 +639,8 @@ def review(info):
     H = geometry(info["corners"], info["height"])[0] if info["corners"] else None
     from bisect import bisect_left
 
-    from camera import matrices, unwarp
-    from scoring import timeline
+    from .camera import matrices, unwarp
+    from .scoring import timeline
 
     mats = matrices(info)
     # Workflow projects need floor positions but no score inference. Keep existing

@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import huji_engine
-import vision as v
+from shuttle.engines import huji_engine
+from shuttle.core import vision as v
 
 
 class HujiTests(unittest.TestCase):

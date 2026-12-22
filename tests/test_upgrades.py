@@ -4,8 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import analysis, scoring, flights, camera, players, inference
-from vision import cv, np, COURT, segment
+from shuttle.core import analysis, scoring, flights, camera, inference, vision
+from shuttle.engines import players
+from shuttle.core.vision import cv, np, COURT, segment
 
 
 class UpgradeTests(unittest.TestCase):
@@ -98,7 +99,7 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(flights.describe(first, last, xyz, {1, 2}, set(), 30)["speed"])
 
     def test_launch_speed(self):
-        import vision
+        from shuttle.core import vision
 
         corners = [[360, 150], [920, 150], [1200, 650], [80, 650]]
         H, z = vision.geometry(corners, 720)
@@ -123,7 +124,7 @@ class UpgradeTests(unittest.TestCase):
         self.assertIsNone(flights.launch_speed(event, None, 200, obs, set(), None, 30))
 
     def test_inferred_winner(self):
-        import vision
+        from shuttle.core import vision
 
         def judge(xyz, winner="", land=None, verified=False):
             info = dict(

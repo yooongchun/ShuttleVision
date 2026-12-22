@@ -4,7 +4,7 @@ import math
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from vision import BASE_FPS, nframes
+from .vision import BASE_FPS, nframes
 
 
 def metric(rows, events, player, doubles, fps):
@@ -86,7 +86,7 @@ def analyse(info, pose):
     pose = pose or {}
     tracks = pose.get("tracks", [])
     events = pose.get("events", [])
-    from flights import describe, launch_speed
+    from .flights import describe, launch_speed
 
     xyz = {f: q for f, *q in info["xyz"]}
     xyz.update({f: q for f, *q in pose.get("rig", [])})
@@ -96,8 +96,7 @@ def analyse(info, pose):
     projection = None
     stable = {}
     if tracks and info["corners"]:
-        import camera
-        import vision
+        from . import camera, vision
 
         projection = vision.geometry(info["corners"], info["height"])
         stable = {f: (x, y, k) for f, x, y, k in camera.stable(info)["points"]}

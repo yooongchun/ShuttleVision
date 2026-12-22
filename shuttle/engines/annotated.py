@@ -2,9 +2,8 @@
 
 import subprocess
 import math
-import media
-import vision as v
-from vision import cv, np, nframes
+from ..core import media, vision as v
+from ..core.vision import cv, np, nframes
 
 
 class Pen:
@@ -115,7 +114,7 @@ def trail(pen, points, frame, start, fps):
 TEAM = [(209, 167, 40), (49, 118, 223)]
 YELLOW = (61, 226, 255)
 
-# Player movement heatmap mirrored from web/footheat.js: 20 cells/m fine grid
+# Player movement heatmap mirrored from web/js/footheat.js: 20 cells/m fine grid
 # aggregated into 0.25 m blocks for painting on the real video frame.
 FOOT_HEAT_SCALE = 20
 FOOT_HEAT_W = 180
@@ -380,7 +379,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
     foot_heat_state = None
     H = mats = None
     if floors and info.get("corners"):
-        import camera
+        from ..core import camera
 
         H = v.geometry(info["corners"], info["height"])[0]
         mats = camera.matrices(info)
