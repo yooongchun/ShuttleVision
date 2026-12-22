@@ -141,15 +141,26 @@ def analyse_selected(d, job, kind, force):
             active_jobs.pop(d.name, None)
 
 
-def analyse(d, name, quality="proxy"):
-    src = d / "input.mp4"
-    dest = d / "video.mp4"
+def _read_flag(value):
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
+
+def analyse(d, name, quality="proxy", *, source=None):
+    src = Path(source) if source is not None else d / "input.mp4"
+    external = source is not None
+    dest = d / "video.mp4"
+    # Playback denoise is an explicit switch; imports always retain original audio.
     def report(p, text):
         status[d.name] = dict(percent=p, text=text)
 
     try:
+        if external and quality != "proxy":
+            raise ValueError("引用原片导入仅支持智能代理")
         with lock:
+            if not src.is_file():
+                raise ValueError("找不到要导入的视频文件")
             fps = v.source_fps(src)
             report(2, f"{QUALITY_LABEL[quality]} · 读取视频 · {fps:g} fps")
             sha = sha256_file(src)
@@ -205,7 +216,10 @@ def analyse(d, name, quality="proxy"):
                 out["huji"] = scan["huji"]
             out["sourceSize"] = source_size
             if quality == "proxy":
-                src.replace(d / "source.mp4")
+                if external:
+                    out["sourcePath"] = str(src.resolve())
+                else:
+                    src.replace(d / "source.mp4")
             v.save(d / "analysis.json", workflow.prepare(out, new=True))
             report(100, "回合识别完成")
     except Exception as e:
@@ -217,7 +231,8 @@ def analyse(d, name, quality="proxy"):
         detail = str(e) if isinstance(e, ValueError) else "请检查视频和可用空间"
         report(-1, "回合识别失败：" + detail)
     finally:
-        src.unlink(missing_ok=True)
+        if not external:
+            src.unlink(missing_ok=True)
 
 
 def edit(d, patch):
@@ -261,13 +276,16 @@ def edit(d, patch):
     return a
 
 
-def export(d, overlay=False, selected_only=False, layers=None, player="all"):
+def export(d, overlay=False, selected_only=False, layers=None, player="all",
+           denoise=None):
     info = load(d)
     a = workflow.active(info) if selected_only else info
+    if denoise is not None:
+        a["audio_denoise"] = _read_flag(denoise)
     if player != "all" and player not in [str(i) for i in range(4 if a["doubles"] else 2)]:
         raise ValueError("请选择有效的球员")
     if layers is not None:
-        if not isinstance(layers, list) or not set(layers) <= {"ball", "retain", "bones", "cards"}:
+        if not isinstance(layers, list) or not set(layers) <= {"ball", "retain", "bones", "cards", "footheat"}:
             raise ValueError("请选择有效的叠加内容")
         a["layers"] = layers
     quality = v.QUALITY[a.get("quality", "compact")]
@@ -314,15 +332,20 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all"):
             manifest.append(f"file {name.name}\nduration {(stop-first)/fps:.9f}\n")
             if overlay:
                 encode(src, name, a, launches, tracks, floors, quality["overlay"],
-                       first=first, stop=stop, index=i)
+                       first=first, stop=stop, index=i,
+                       denoise=bool(a.get("audio_denoise")))
                 continue
             args, filters = media.video_input(src, fps, first, stop)
-            v.ff([
+            audio = media.audio_filters(a, first / fps, stop / fps,
+                                        denoise=bool(a.get("audio_denoise")))
+            cmd = [
                 *args, "-map", "0:v:0", "-map", "0:a:0?", "-vf", filters,
-                "-af", f"atrim=start={first / fps}:end={stop / fps},asetpts=PTS-STARTPTS",
                 "-c:v", "libx264", "-threads", "4", "-preset", "veryfast",
-                "-pix_fmt", "yuv420p", "-crf", quality["export"], "-c:a", "pcm_s16le", name,
-            ])
+                "-pix_fmt", "yuv420p", "-crf", quality["export"], "-c:a", "pcm_s16le",
+            ]
+            if audio:
+                cmd += ["-af", audio]
+            v.ff([*cmd, name])
         listing = d / "clips.txt"
         listing.write_text("".join(manifest), encoding="ascii")
         v.ff(
@@ -421,10 +444,31 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if self.headers.get("Host") != HOST:
             return self.send_error(403)
-        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|source|rallies|highlight|clips)\.mp4", path)
+        match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|source|video-denoised|source-denoised|rallies|highlight|clips)\.mp4", path)
         if not match:
             return self.send_error(404)
-        self.file(v.DATA / match[1] / (match[2] + ".mp4"))
+        d = v.DATA / match[1]
+        if match[2] in ("video-denoised", "source-denoised"):
+            try:
+                info = load(d)
+                original = match[2] == "source-denoised"
+                if original and info.get("quality") != "proxy":
+                    return self.send_error(404)
+                with lock:
+                    media.denoised_video(d, info, original=original)
+            except Exception:
+                return self.send_error(404)
+        try:
+            if match[2] == "source":
+                info = load(d)
+                if info.get("quality") != "proxy":
+                    return self.send_error(404)
+                target = media.master(d, info)
+            else:
+                target = d / (match[2] + ".mp4")
+        except Exception:
+            return self.send_error(404)
+        self.file(target)
 
     def do_GET(self):
         self.route(False)
@@ -449,7 +493,6 @@ class Handler(BaseHTTPRequestHandler):
                 "/court.js",
                 "/players.js",
                 "/footheat.js",
-                "/trailheat.js",
                 "/workflow.js",
                 "/selection.js",
                 "/selection.css",
@@ -510,8 +553,50 @@ class Handler(BaseHTTPRequestHandler):
                     target=analyse, args=(d, name, quality), daemon=True
                 ).start()
                 return self.send(d.name)
+            if path == "/import-path" and post:
+                if not 0 < n <= 20000:
+                    raise ValueError("导入参数无效")
+                try:
+                    request = json.loads(self.rfile.read(n))
+                except ValueError as exc:
+                    raise ValueError("导入参数无效") from exc
+                if not isinstance(request, dict):
+                    raise ValueError("导入参数无效")
+                raw = request.get("path")
+                if not isinstance(raw, str) or not raw.strip() or len(raw) > 4096:
+                    raise ValueError("请输入视频的完整路径")
+                raw = raw.strip()
+                if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+                    raw = raw[1:-1].strip()
+                src = Path(raw).expanduser()
+                if not src.is_absolute():
+                    raise ValueError("请输入视频的完整绝对路径")
+                try:
+                    src = src.resolve(strict=True)
+                except OSError as exc:
+                    raise ValueError("找不到该视频文件") from exc
+                if not src.is_file():
+                    raise ValueError("该路径不是视频文件")
+                if src.suffix.lower() != ".mp4":
+                    raise ValueError("仅支持 MP4 文件")
+                size = src.stat().st_size
+                if not 32 < size < 20 * 1024**3:
+                    raise ValueError("仅支持 20 GB 以内的 MP4 文件")
+                try:
+                    with src.open("rb") as stream:
+                        stream.read(1)
+                except OSError as exc:
+                    raise ValueError("无法读取该视频文件，请检查文件权限") from exc
+                name = src.name[:250]
+                d = v.DATA / uuid.uuid4().hex
+                d.mkdir()
+                status[d.name] = dict(percent=1, text="等待分析")
+                threading.Thread(
+                    target=analyse, args=(d, name, "proxy"), kwargs={"source": src}, daemon=True
+                ).start()
+                return self.send(d.name)
             m = re.fullmatch(
-                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|insights|clips\.mp4)",
+                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|video-denoised\.mp4|source-denoised\.mp4|audio-denoise|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|insights|clips\.mp4)",
                 path,
             )
             if not m:
@@ -532,6 +617,14 @@ class Handler(BaseHTTPRequestHandler):
                     info = load(d)
                     info["activeJob"] = active_jobs.get(d.name)
                     return self.send(info)
+                if op == "audio-denoise":
+                    info = load(d)
+                    original = parse_qs(urlsplit(self.path).query).get("original", ["0"])[0] == "1"
+                    if original and info.get("quality") != "proxy":
+                        raise ValueError("当前项目没有保留原片")
+                    with lock:
+                        media.denoised_video(d, info, original=original)
+                    return self.send(True)
                 if op == "thumb":
                     at = int(parse_qs(urlsplit(self.path).query)["frame"][0])
                     with thumb_slots:
@@ -552,7 +645,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header("Cache-Control", "private, max-age=86400")
                     self.end_headers()
                     return self.wfile.write(jpg)
+                if op in ("video-denoised.mp4", "source-denoised.mp4"):
+                    info = load(d)
+                    original = op == "source-denoised.mp4"
+                    if original and info.get("quality") != "proxy":
+                        raise ValueError("当前项目没有保留原片")
+                    with lock:
+                        media.denoised_video(d, info, original=original)
+                    return self.file(d / op)
                 if op.endswith(".mp4"):
+                    if op == "source.mp4":
+                        info = load(d)
+                        if info.get("quality") != "proxy":
+                            return self.send_error(404)
+                        return self.file(media.master(d, info))
                     return self.file(d / op)
             elif op in ("selection", "workflow") and 0 < n <= 5000000:
                 patch = json.loads(self.rfile.read(n))
@@ -597,7 +703,8 @@ class Handler(BaseHTTPRequestHandler):
                     config = {"layers": config}
                 with lock:
                     export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1",
-                           layers=config.get("layers"), player=config.get("player", "all"))
+                           layers=config.get("layers"), player=config.get("player", "all"),
+                           denoise=config.get("denoise"))
                 return self.send(True)
             self.send_error(405)
         except (ConnectionError, BrokenPipeError):

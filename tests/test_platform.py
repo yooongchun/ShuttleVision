@@ -138,6 +138,37 @@ class Playback(unittest.TestCase):
         self.assertEqual(floors, [{}, {1: [0, 1]}])
         self.assertEqual(server.load(d)["rallies"][0]["winner"], "A")
 
+        # The export dialog can omit the skeleton while keeping other overlays.
+        options = {"layers": ["ball", "cards"], "player": "all", "denoise": False}
+        with (patch("analysis.analyse", return_value={"players": 2, "rallies": []}),
+              patch("annotated.encode") as encode, patch.object(v, "ff")):
+            status, _, _ = self.request("/sample/render", "POST", json.dumps(options), {"X-Selected": "1"})
+        self.assertEqual(status, 200)
+        rendered = encode.call_args.args[2]
+        self.assertEqual(rendered["layers"], options["layers"])
+        self.assertNotIn("bones", rendered["layers"])
+
+    def test_audio_filter_applies_only_when_requested(self):
+        import workflow
+        info = dict(quality="proxy", size=[640, 360], sourceSize=[1280, 720])
+        self.assertEqual(
+            media.audio_filters(info, 1.0, 2.0, denoise=True),
+            v.audio_filter(True) + ",atrim=start=1.0:end=2.0,asetpts=PTS-STARTPTS",
+        )
+        self.assertEqual(
+            media.audio_filters(info, 1.0, 2.0, denoise=False),
+            "atrim=start=1.0:end=2.0,asetpts=PTS-STARTPTS",
+        )
+        self.assertEqual(media.audio_filters(info), "")
+        self.assertEqual(media.audio_filters(info, denoise=True), v.audio_filter(True))
+        # Old records without the option remain unchanged and are not filtered by default.
+        self.assertEqual(media.audio_filters({"quality": "proxy"}), "")
+        self.assertEqual(media.audio_filters({"quality": "proxy"}, denoise=False), "")
+        # The playback/export switch owns denoise; workflow does not bake a default into the record.
+        prepared = workflow.prepare({**info, "name": "match", "duration": 5, "fps": 30,
+                                     "rallies": [], "points": [], "cuts": []}, new=True)
+        self.assertNotIn("audio_denoise", prepared)
+
     def test_browser_ranges(self):
         d = self.root / "sample"
         d.mkdir()
@@ -150,6 +181,104 @@ class Playback(unittest.TestCase):
             self.assertEqual((status, body), (206, data))
         status, headers, _ = self.request(url, headers={"Range": "bytes=10-"})
         self.assertEqual((status, headers["Content-Range"]), (416, "bytes */10"))
+
+    @unittest.skipUnless(v.FF, "FFmpeg not installed")
+    def test_path_import_references_original_without_copying(self):
+        decoy = self.root / "not-video.mov"
+        decoy.write_bytes(b"x" * 64)
+        missing = self.root / "missing.mp4"
+        for body, expected in [
+            (json.dumps({"path": "relative.mp4"}), "绝对路径"),
+            (json.dumps({"path": str(missing)}), "找不到"),
+            (json.dumps({"path": str(decoy)}), "仅支持 MP4"),
+            (b"{", "导入参数"),
+        ]:
+            status, _, response = self.request("/import-path", "POST", body)
+            self.assertEqual(status, 400, response)
+            self.assertIn(expected, json.loads(response)["error"])
+
+        with tempfile.TemporaryDirectory(prefix="外部原片 ") as folder:
+            origin = Path(folder)
+            src = origin / "原片 路径.mp4"
+            v.ff(
+                [
+                    "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=2",
+                    "-f", "lavfi", "-i", "sine=frequency=1000:duration=2",
+                    "-c:v", "libx264", "-c:a", "aac", src,
+                ]
+            )
+            before = src.read_bytes(), src.stat().st_mtime_ns
+            before_files = sorted(origin.iterdir())
+            status, _, response = self.request(
+                "/import-path", "POST", json.dumps({"path": str(src)})
+            )
+            self.assertEqual(status, 200, response)
+            key = json.loads(response)
+            base = f"/{key}/"
+            for _ in range(400):
+                state = json.loads(self.request(base + "status")[2])
+                if state["percent"] in (-1, 100):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(state["percent"], 100, state)
+            info = json.loads(self.request(base + "analysis")[2])
+            d = self.root / key
+            self.assertEqual(info["name"], src.name)
+            self.assertEqual(info["quality"], "proxy")
+            self.assertEqual(info["sourcePath"], str(src.resolve()))
+            self.assertEqual((info["sourceSize"], info["size"]), ([1280, 720], [1280, 720]))
+            self.assertFalse((d / "source.mp4").exists())
+            self.assertFalse((d / "input.mp4").exists())
+            self.assertTrue((d / "video.mp4").is_file())
+            self.assertEqual(media.master(d, info), src.resolve())
+            video = media.inference_video(d, info)
+            self.assertEqual(video.path, src.resolve())
+            self.assertEqual(video.proxy, d / "video.mp4")
+            with media.frames(video, 3, 5) as stream:
+                self.assertEqual([im.shape[:2] for im in stream], [(720, 1280)] * 2)
+
+            # Relative HTTP range requests read the referenced original byte-for-byte.
+            self.assertEqual(self.request(base + "source.mp4", "HEAD")[0], 200)
+            status, _, block = self.request(
+                base + "source.mp4", headers={"Range": "bytes=7-38"}
+            )
+            self.assertEqual((status, block), (206, before[0][7:39]))
+
+            # Original-audio denoise reads the external file, caching only in the project.
+            status, _, body = self.request(base + "audio-denoise?original=1")
+            self.assertEqual(status, 200, body)
+            self.assertTrue((d / "source-denoised.mp4").is_file())
+            self.assertEqual(self.request(base + "source-denoised.mp4", "HEAD")[0], 200)
+
+            info["workflow"].update(confirmed=True, step=5)
+            for index, row in enumerate(info["rallies"]):
+                row["selected"] = index == 0
+            v.save(d / "analysis.json", info)
+            status, _, body = self.request(
+                base + "export", "POST", json.dumps({"denoise": True}), {"X-Selected": "1"}
+            )
+            self.assertEqual(status, 200, body)
+            out = d / "rallies.mp4"
+            v.ff(["-xerror", "-i", str(out), "-map", "0:v", "-map", "0:a", "-f", "null", "-"])
+            cap = v.capture(out)
+            try:
+                self.assertEqual(cap.get(v.cv.CAP_PROP_FRAME_WIDTH), 1280)
+                self.assertEqual(cap.get(v.cv.CAP_PROP_FRAME_HEIGHT), 720)
+            finally:
+                cap.release()
+            self.assertEqual(src.read_bytes(), before[0])
+            self.assertEqual(src.stat().st_mtime_ns, before[1])
+            self.assertEqual(sorted(origin.iterdir()), before_files)
+
+            # Moving the original makes reference-only operations fail clearly.
+            moved = origin / "已移动.mp4"
+            src.rename(moved)
+            with self.assertRaisesRegex(ValueError, "引用的原片"):
+                media.master(d, info)
+            with self.assertRaisesRegex(ValueError, "引用的原片"):
+                server.export(d)
+            self.assertEqual(self.request(base + "source.mp4", "HEAD")[0], 404)
+            self.assertEqual(self.request(base + "audio-denoise?original=1")[0], 400)
 
     @unittest.skipUnless(v.FF, "FFmpeg not installed")
     def test_first_run_and_exports(self):
@@ -241,6 +370,99 @@ class Playback(unittest.TestCase):
                         server.export(d)
                     with self.assertRaisesRegex(ValueError, "原片"):
                         media.inference_video(d, info)
+
+    @unittest.skipUnless(v.FF, "FFmpeg not installed")
+    def test_audio_denoise_preview_endpoint_and_export_option(self):
+        import subprocess
+
+        src = self.root / "noisy.mp4"
+        v.ff(
+            [
+                "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=2",
+                "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.1:duration=2",
+                "-c:v", "libx264", "-c:a", "aac", src,
+            ]
+        )
+
+        def rms(path):
+            out = subprocess.check_output(
+                [
+                    v.FF, "-nostdin", "-v", "error", "-i", str(path),
+                    "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
+                ]
+            )
+            samples = v.np.frombuffer(out, dtype="<i2").astype(v.np.float32) / 32768
+            return float(v.np.sqrt(v.np.mean(samples * samples) + 1e-12))
+
+        headers = {"X-Name": "%E5%99%AA%E5%A3%B0.mp4", "X-Quality": "proxy"}
+        status, _, body = self.request("/upload", "POST", src.read_bytes(), headers)
+        self.assertEqual(status, 200, body)
+        key = json.loads(body)
+        base = f"/{key}/"
+        for _ in range(400):
+            state = json.loads(self.request(base + "status")[2])
+            if state["percent"] in (-1, 100):
+                break
+            time.sleep(0.1)
+        self.assertEqual(state["percent"], 100, state)
+        info = json.loads(self.request(base + "analysis")[2])
+        self.assertFalse(info.get("audio_denoise", False))
+        d = self.root / key
+        # Import keeps original audio; only the source copy is kept for export/preview.
+        self.assertEqual((d / "source.mp4").read_bytes(), src.read_bytes())
+        self.assertFalse(media.audio_filters(info, denoise=True) == "")
+        # Select a rally before export/render operations.
+        info["workflow"].update(confirmed=True, step=5)
+        for index, row in enumerate(info["rallies"]):
+            row["selected"] = index == 0
+        v.save(d / "analysis.json", info)
+
+        status, _, body = self.request(base + "audio-denoise?original=0")
+        self.assertEqual(status, 200, body)
+        denoised = d / "video-denoised.mp4"
+        self.assertTrue(denoised.is_file())
+        self.assertLess(rms(denoised), rms(d / "video.mp4") * 0.55)
+        self.assertLess(rms(denoised), rms(d / "source.mp4") * 0.55)
+        cap = v.capture(d / "video.mp4")
+        original_frames = int(cap.get(v.cv.CAP_PROP_FRAME_COUNT))
+        cap.release()
+        cap = v.capture(denoised)
+        self.assertEqual(int(cap.get(v.cv.CAP_PROP_FRAME_COUNT)), original_frames)
+        cap.release()
+        status, _, block = self.request(base + "video-denoised.mp4", headers={"Range": "bytes=0-31"})
+        self.assertEqual((status, len(block)), (206, 32))
+        # HEAD also serves the cached denoised file.
+        self.assertEqual(self.request(base + "video-denoised.mp4", "HEAD")[0], 200)
+
+        # Export options are independent of the analysis record: explicit on/off both work.
+        for flag, filename in ((True, "with-denoise.mp4"), (False, "raw-audio.mp4")):
+            action = "render" if flag else "export"
+            status, _, body = self.request(
+                base + action, "POST", json.dumps({"denoise": flag}), {"X-Selected": "1"}
+            )
+            self.assertEqual(status, 200, body)
+            out = d / ("highlight.mp4" if flag else "rallies.mp4")
+            v.ff(["-xerror", "-i", str(out), "-map", "0:v", "-map", "0:a", "-f", "null", "-"])
+            if flag:
+                self.assertLess(rms(out), rms(src) * 0.55)
+            else:
+                self.assertGreater(rms(out), rms(src) * 0.9)
+        # Direct imports have no retained original, so original-denoise is unavailable.
+        status, _, body = self.request("/upload", "POST", src.read_bytes(), {"X-Name": "d.mp4", "X-Quality": "direct"})
+        self.assertEqual(status, 200, body)
+        direct = json.loads(body)
+        dbase = f"/{direct}/"
+        for _ in range(400):
+            state = json.loads(self.request(dbase + "status")[2])
+            if state["percent"] in (-1, 100):
+                break
+            time.sleep(0.1)
+        self.assertEqual(state["percent"], 100, state)
+        self.assertEqual(self.request(dbase + "audio-denoise?original=1")[0], 400)
+        self.assertEqual(self.request(dbase + "source-denoised.mp4", "HEAD")[0], 404)
+        # The preview denoise copy still works for direct imports (proxy video exists).
+        self.assertEqual(self.request(dbase + "audio-denoise?original=0")[0], 200)
+        self.assertTrue((self.root / direct / "video-denoised.mp4").is_file())
 
     @unittest.skipUnless(v.FF, "FFmpeg not installed")
     def test_variable_rate_seeks_and_selected_silent_exports(self):

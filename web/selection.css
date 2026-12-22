@@ -101,6 +101,14 @@
   border-bottom: 1px solid var(--line, #293746);
   font-size: 13px;
 }
+#selection .sel-denoise-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#selection .sel-denoise-opt input { margin: 0; accent-color: var(--lime); }
 #selection .sel-body {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(340px, 1fr);

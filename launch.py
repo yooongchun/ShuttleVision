@@ -75,7 +75,7 @@ def diagnostics(v):
                 src,
             ]
         )
-        v.normalize(src, dest)
+        v.normalize(src, dest, denoise=True)
         cap = v.capture(dest)
         try:
             ok, frame = cap.read()
@@ -83,7 +83,7 @@ def diagnostics(v):
                 raise RuntimeError("无法解码 720p MP4")
         finally:
             cap.release()
-    print("H.264 / AAC encode + MP4 decode: OK")
+    print("H.264 / AAC encode + denoise + MP4 decode: OK")
     for name, path, digest, shape, expected in [
         ("TrackNetV3", tracknet.MODEL, tracknet.DIGEST, (1, 32, 288, 512), (1, 8, 288, 512)),
         ("YOLOv8n-Pose", players.MODEL, players.SHA, (1, 3, 640, 640), (1, 56, 8400)),

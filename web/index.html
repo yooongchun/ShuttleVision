@@ -95,6 +95,7 @@
               ><button id="next" title="下一回合 ↓">❯</button><output id="time"></output>
               <div class="space"></div>
               <button id="speed" aria-pressed="false" title="切换正常速度与 0.5 倍慢放">慢放</button>
+              <button id="audioDenoise" aria-pressed="false" title="播放降噪后的声音，关闭则播放原声">降噪</button>
               <button id="loop" aria-pressed="false">循环本回合</button>
             </div>
           </div>
@@ -116,7 +117,7 @@
               <h2>3D 球场</h2>
               <small>单目估算</small>
               <div class="space"></div>
-              <button id="trailHeat" aria-pressed="false" title="本回合球路轨迹热力">轨迹热力</button>
+              <button id="courtHeat" aria-pressed="false" title="在 3D 球场叠加本回合人物移动轨迹热力">移动热力</button>
               <button id="resetView" title="恢复初始角度和缩放">重置视角</button>
             </div>
             <canvas id="court"></canvas>
@@ -144,6 +145,7 @@
           <label>分析对象 <select id="heatPlayer"></select></label>
           <button id="bones" aria-pressed="true" class="on">人体骨架</button>
           <button id="heatToggle" aria-pressed="false" title="本回合截至当前帧的移动轨迹">移动轨迹</button>
+          <button id="movementHeat" aria-pressed="false" title="在实拍画面叠加本回合人物移动轨迹热力图">移动热力图</button>
         </div>
       </section>
       <section class="list">
@@ -175,6 +177,19 @@
       <button id="choose" class="lime">选择本地 MP4 →</button>
       <small>建议固定机位拍摄，单个文件不超过 20 GiB。视频仅在本机处理。</small>
     </div>
+    <dialog id="importDialog">
+      <h2>导入视频</h2>
+      <p>引用原路径只读取原视频生成代理预览，不复制、不修改原视频；原文件移动或删除后将无法回看原片和导出。</p>
+      <label class="importField" for="importPath">原视频完整路径</label>
+      <input id="importPath" type="text" placeholder="例如 D:\Videos\match.mp4" autocomplete="off" spellcheck="false" />
+      <div class="flex importActions">
+        <button type="button" id="importChooseFile">选择本地文件…</button>
+        <div class="space"></div>
+        <button type="button" id="importCancel">取消</button>
+        <button type="button" id="importPathGo" class="lime">引用路径导入</button>
+      </div>
+      <small>选择文件上传仍会在项目内保留原片副本，兼容浏览器无法提供本地路径的情况。</small>
+    </dialog>
     <dialog id="busy">
       <h2 id="progressText" aria-live="polite"></h2>
       <progress max="100"></progress>
@@ -195,7 +210,6 @@
     <script src="/court.js"></script>
     <script src="/players.js"></script>
     <script src="/footheat.js"></script>
-    <script src="/trailheat.js"></script>
     <script src="/insights.js"></script>
     <script src="/selection.js"></script>
     <script src="/workflow.js"></script>

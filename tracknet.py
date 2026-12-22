@@ -129,7 +129,10 @@ def infer_ranges(path, height, report, ranges, on_result=None):
     started = time.monotonic()
     net = v.load_net(MODEL, DIGEST)
     # Background is a global, low-resolution reference. Decode selected windows from the master.
-    bg = background(path.path.with_name("video.mp4") if isinstance(path, media.Original) else path)
+    if isinstance(path, media.Original):
+        bg = background(path.proxy or path.path.with_name("video.mp4"))
+    else:
+        bg = background(path)
     old = cv.getNumThreads()
     buf = np.zeros((1, 32, H, W), np.float32)
     buf[0, :3] = bg / 255.0
@@ -385,7 +388,9 @@ def new_tracks(raw, cuts, fps):
                 for i in range(1, count)
             )
             speed = travel / max(1.0, (frames[-1] - frames[0]) / fps)
-            if count < nframes(3, fps) or span < 18 or mean_score < 0.24:
+            # Keep short boundary fragments produced at sharp impacts; the whole
+            # chain has already passed the minimum-length check above.
+            if span < 18 or mean_score < 0.24:
                 continue
             # A long, slow, low-confidence line is a static background artefact
             # (advertising board, curtain fold, net post), not a flying ball.

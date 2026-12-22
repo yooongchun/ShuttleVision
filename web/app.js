@@ -13,7 +13,10 @@ let data,
   mode = '',
   marks = [],
   undo = [],
-  toastTimer;
+  toastTimer,
+  denoiseActive = false,
+  denoiseBusy = false,
+  denoiseOriginal = false;
 const rows = () => replayRows,
   current = () => rows()[idx],
   active = (k) => $(k).classList.contains('on');
@@ -97,10 +100,13 @@ async function load(target) {
   data = a;
   id = target;
   idx = 0;
+  denoiseActive = false;
+  denoiseOriginal = false;
   undo = [];
   $('library').value = id;
   resetCourt();
   setReplaySource(false);
+  syncAudioButton();
   $('seek').max = data.duration;
   $('masterView').hidden = data.quality !== 'proxy';
   $('replayInfo').textContent = data.size ? `${mediaDescription()} · ${+data.fps.toFixed(3)} fps${data.rallies_engine === 'huji' ? ' · Huji 回合分类' : data.rallies_engine === 'rallycut' ? ' · RallyCut 切分' : ''} · ` : '';
@@ -110,11 +116,24 @@ async function load(target) {
 }
 function mediaDescription() {
   const preview = data.size.join('×');
-  if (data.quality === 'proxy') return `智能代理 ${preview} · 原片及导出 ${data.sourceSize.join('×')}`;
+  if (data.quality === 'proxy') {
+    const origin = data.sourcePath ? '引用原片' : '原片';
+    return `智能代理 ${preview} · ${origin}及导出 ${data.sourceSize.join('×')}`;
+  }
   const label = { direct: '原片直读', original: '原分辨率转码', compact: '轻量压缩' };
   return `${label[data.quality] || '回放副本'} ${preview}`;
 }
+function replayMediaUrl(original = false) {
+  if (denoiseActive) return `/${id}/${original ? 'source-denoised' : 'video-denoised'}.mp4`;
+  return `/${id}/${original ? 'source' : 'video'}.mp4`;
+}
+function syncAudioButton() {
+  $('audioDenoise').classList.toggle('on', denoiseActive);
+  $('audioDenoise').setAttribute('aria-pressed', denoiseActive);
+  $('audioDenoise').disabled = denoiseBusy || !data;
+}
 function setReplaySource(original, time = null) {
+  denoiseOriginal = Boolean(original);
   video.pause();
   const button = $('masterView');
   button.textContent = original ? '返回代理预览' : '查看原片';
@@ -132,8 +151,68 @@ function setReplaySource(original, time = null) {
       notify('原片缺失或浏览器无法播放此编码，已返回代理预览');
     } else notify('无法解码回放，请检查视频或改用智能代理导入');
   };
-  video.src = `/${id}/${original ? 'source' : 'video'}.mp4`;
+  video.src = replayMediaUrl(original);
 }
+async function toggleAudioDenoise() {
+  if (!data || denoiseBusy) return;
+  if (denoiseOriginal && data.quality !== 'proxy') {
+    notify('当前项目没有保留原片，请返回代理预览后切换降噪');
+    return;
+  }
+  const original = denoiseOriginal;
+  const wasPlaying = !video.paused && !video.ended;
+  const time = video.currentTime;
+  const rate = video.playbackRate;
+  const next = !denoiseActive;
+  denoiseBusy = true;
+  syncAudioButton();
+  try {
+    if (next) {
+      busy('正在生成降噪音轨…');
+      const query = `?original=${original ? '1' : '0'}`;
+      const res = await fetch(`/${id}/audio-denoise${query}`, { headers: { 'X-Shuttle': '1' } });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw Error(err.error || '生成降噪音轨失败');
+      }
+    }
+    denoiseActive = next;
+    video.pause();
+    const previousError = video.onerror;
+    let onDenoiseError;
+    onDenoiseError = () => {
+      video.removeEventListener('error', onDenoiseError);
+      denoiseActive = false;
+      denoiseBusy = false;
+      $('busy').close();
+      syncAudioButton();
+      video.onerror = previousError;
+      video.src = replayMediaUrl(original);
+      video.load();
+      notify('无法加载降噪音轨，已恢复原声');
+    };
+    video.addEventListener('error', onDenoiseError, { once: true });
+    video.onerror = null;
+    video.onloadedmetadata = () => {
+      video.removeEventListener('error', onDenoiseError);
+      video.onerror = previousError;
+      video.currentTime = Math.min(time, Math.max(0, video.duration - 0.001));
+      video.playbackRate = rate;
+      if (wasPlaying) video.play().catch(() => {});
+      dirty = true;
+    };
+    video.src = replayMediaUrl(original);
+    video.load();
+    notify(next ? '已切换为降噪声音' : '已切换为原声音');
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    denoiseBusy = false;
+    $('busy').close();
+    syncAudioButton();
+  }
+}
+$('audioDenoise').onclick = () => run(toggleAudioDenoise);
 $('masterView').onclick = () => setReplaySource(!active('masterView'), video.currentTime);
 
 $('library').onchange = () => run(async () => {
@@ -141,7 +220,40 @@ $('library').onchange = () => run(async () => {
   $('library').value = id;
   await load(target);
 });
-$('importVideo').onclick = $('choose').onclick = () => $('file').click();
+function openImportDialog() {
+  $('importDialog').showModal();
+  $('importPath').focus();
+}
+$('importVideo').onclick = $('choose').onclick = openImportDialog;
+$('importCancel').onclick = () => $('importDialog').close();
+$('importChooseFile').onclick = () => {
+  $('importDialog').close();
+  $('file').click();
+};
+$('importDialog').onclick = (e) => {
+  if (e.target === $('importDialog')) $('importDialog').close();
+};
+$('importPathGo').onclick = () => {
+  const path = $('importPath').value.trim();
+  if (!path) return notify('请输入原视频的完整路径');
+  $('importDialog').close();
+  $('importPath').value = '';
+  run(async () => {
+    video.pause();
+    document.querySelector('#selection video')?.pause();
+    busy('读取原视频并生成代理预览…');
+    if (step() === 2) await flushSelection();
+    const key = await api('import-path', JSON.stringify({ path }), { 'Content-Type': 'application/json' });
+    await waitJob(key);
+    await init(key);
+  });
+};
+$('importPath').onkeydown = (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('importPathGo').click();
+  }
+};
 async function waitJob(key) {
   for (;;) {
     const s = await api(key + '/status');
@@ -158,7 +270,7 @@ $('file').onchange = () => {
   video.pause();
   document.querySelector('#selection video')?.pause();
   run(async () => {
-    busy('保存原片并生成代理预览…');
+    busy('上传视频并生成代理预览…');
     if (step() === 2) await flushSelection();
     const key = await api('upload', file, { 'X-Name': encodeURIComponent(file.name), 'X-Quality': 'proxy' });
     await waitJob(key);
@@ -175,23 +287,36 @@ function replayLayers() {
   if (pose && active('bones')) layers.push('bones');
   if (pose && active('speedTag')) layers.push('cards');
   if (pose && active('heatToggle')) layers.push('retain');
+  if (pose && data.floor && active('movementHeat')) layers.push('footheat');
   return { layers, player: pose ? $('heatPlayer').value : 'all' };
+}
+function setExportLayer(config, name, enabled) {
+  const layers = (config.layers || []).filter((layer) => layer !== name);
+  if (enabled) layers.push(name);
+  config.layers = layers;
 }
 $('export').onclick = () => {
   video.pause();
   const config = replayLayers();
+  const bonesAvailable = Boolean(pose);
+  const bonesEnabled = bonesAvailable && active('bones');
+  const footHeatAvailable = Boolean(pose && data.floor);
+  const footHeatEnabled = footHeatAvailable && active('movementHeat');
   const duration = rows().reduce((sum, _, i) => {
     const [start, end] = clipBounds(i);
     return sum + end - start;
   }, 0);
   $('formTitle').textContent = '导出复盘视频';
-  $('fields').textContent = `${rows().length} 个回合 · ${clock(duration)} · ${exportSize()}。按当前实拍画面导出，不包含 3D 窗口。`;
+  $('fields').innerHTML = `<p>${rows().length} 个回合 · ${clock(duration)} · ${exportSize()}。按当前实拍画面导出，不包含 3D 窗口。</p><label>人体骨架<input id="exportBones" type="checkbox" ${bonesEnabled ? 'checked' : ''} ${bonesAvailable ? '' : 'disabled'} /></label>${bonesAvailable ? '' : '<p>尚未完成与当前标定一致的姿态分析，无法导出人体骨架。</p>'}<label>移动热力图<input id="exportFootHeat" type="checkbox" ${footHeatEnabled ? 'checked' : ''} ${footHeatAvailable ? '' : 'disabled'} /></label>${footHeatAvailable ? '<p>移动热力图按当前「分析对象」和本回合累计位置绘制。</p>' : '<p>需先标定球场并完成姿态分析，才能导出移动热力图。</p>'}<label>音频降噪<input id="exportDenoise" type="checkbox" ${denoiseActive ? 'checked' : ''} /></label>`;
   $('applyForm').textContent = '确认导出';
   $('form').returnValue = '';
   $('form').onclose = () => {
     if ($('form').returnValue !== 'apply') return;
+    setExportLayer(config, 'bones', bonesAvailable && Boolean($('exportBones')?.checked));
+    setExportLayer(config, 'footheat', footHeatAvailable && Boolean($('exportFootHeat')?.checked));
+    config.denoise = Boolean($('exportDenoise')?.checked);
     run(async () => {
-      busy('正在导出复盘视频…');
+      busy(config.denoise ? '正在导出复盘视频 · 音频降噪…' : '正在导出复盘视频…');
       await api(id + '/render', JSON.stringify(config), { 'X-Selected': '1' });
       location.href = `/${id}/highlight.mp4`;
     });
@@ -451,7 +576,6 @@ function draw(f, r) {
   };
   drawPaths2D(c, f, r);
   drawPlayers2D(c, f);
-  drawTrailHeat2D(c, f, r);
   if (active('tail')) {
     let prev = null;
     const tail = shuttleTail();
@@ -661,7 +785,6 @@ new ResizeObserver(() => (dirty = true)).observe(overlay);
 new ResizeObserver(() => (dirty = true)).observe(arena);
 initPlayers();
 initFootHeat();
-initTrailHeat();
 initFlow();
 run(() => init());
 render();

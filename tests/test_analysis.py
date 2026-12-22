@@ -135,6 +135,62 @@ class AnalysisTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.normalize(source, replay, quality="ultra")
 
+    @unittest.skipUnless(v.FF, "FFmpeg not installed")
+    def test_audio_denoise_reduces_stationary_noise(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "source.mp4"
+            plain = path / "plain.mp4"
+            clean = path / "clean.mp4"
+            v.ff(
+                [
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=160x90:rate=30:duration=2",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anoisesrc=color=pink:amplitude=0.1:duration=2",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    source,
+                ]
+            )
+            self.assertIn("afwtdn", v.AUDIO_DENOISE_FILTER)
+            self.assertTrue(v.audio_filter(True))
+            self.assertEqual(v.audio_filter(False), "")
+            v.normalize(source, plain, quality="proxy", fps=30)
+            v.normalize(source, clean, quality="proxy", fps=30, denoise=True)
+
+            def rms(file):
+                out = subprocess.check_output(
+                    [
+                        v.FF,
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-i",
+                        str(file),
+                        "-vn",
+                        "-ac",
+                        "1",
+                        "-ar",
+                        "16000",
+                        "-f",
+                        "s16le",
+                        "-",
+                    ]
+                )
+                samples = v.np.frombuffer(out, dtype="<i2").astype(v.np.float32) / 32768
+                return float(v.np.sqrt(v.np.mean(samples * samples) + 1e-12))
+
+            self.assertLess(rms(clean), rms(plain) * 0.55)
+
     def test_rate_conversion(self):
         self.assertEqual((v.nframes(3, 30), v.nframes(3, 60), v.nframes(3, 24)), (3, 6, 2))
         self.assertEqual((v.pace(215, 30), v.pace(215, 60)), (215, 107.5))

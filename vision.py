@@ -46,6 +46,14 @@ QUALITY = {
     "original": dict(replay=14, overlay=12, export=14),
     "compact": dict(replay=16, overlay=15, export=18),
 }
+# Adaptive wavelet denoising removes steady venue fan/air-conditioning noise while
+# preserving the short broadband transients of badminton hits.  A high-pass stage
+# cuts low-frequency rumble and fan hum first.
+AUDIO_DENOISE_FILTER = (
+    "highpass=f=70,afwtdn=sigma=0.05:levels=6:percent=85:adaptive=1"
+)
+AUDIO_DENOISE_FALLBACK = "highpass=f=70,afftdn=nr=18:nf=-40:tn=1:gs=5"
+_FILTER_SUPPORT = {}
 
 
 def load_net(path, digest):
@@ -104,7 +112,39 @@ def frame_rate(fps):
     return str(Fraction(fps).limit_denominator(1001))
 
 
-def normalize(src, dest, fps=None, quality="compact"):
+def _supports_filter(name):
+    if name in _FILTER_SUPPORT:
+        return _FILTER_SUPPORT[name]
+    if not FF:
+        _FILTER_SUPPORT[name] = False
+        return False
+    try:
+        result = subprocess.run(
+            [FF, "-nostdin", "-hide_banner", "-filters"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=True,
+        )
+        found = any(name in line.split()[1:2] for line in result.stdout.splitlines())
+    except (OSError, subprocess.SubprocessError):
+        found = False
+    _FILTER_SUPPORT[name] = found
+    return found
+
+
+def audio_filter(denoise=False):
+    """Return the audio filter chain for imports that request fan-noise reduction."""
+    if not denoise:
+        return ""
+    if _supports_filter("afwtdn"):
+        return AUDIO_DENOISE_FILTER
+    if _supports_filter("afftdn"):
+        return AUDIO_DENOISE_FALLBACK
+    return ""
+
+
+def normalize(src, dest, fps=None, quality="compact", *, denoise=False):
     # Keep the source rate. The filter only regularises variable frame rates to a constant
     # one, so every source frame survives unless its timestamps were irregular.
     if quality not in QUALITY:
@@ -118,39 +158,40 @@ def normalize(src, dest, fps=None, quality="compact"):
         fit = "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
     else:
         fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-    ff(
-        [
-            "-protocol_whitelist",
-            "file,pipe",
-            "-f",
-            "mov",
-            "-i",
-            src,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-vf",
-            f"{fit},setsar=1,fps={frame_rate(fps)}:start_time=0",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            QUALITY[quality]["replay"],
-            "-threads",
-            "4",
-            "-g",
-            nframes(30, fps),
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-            dest,
-        ]
-    )
+    args = [
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "mov",
+        "-i",
+        src,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        f"{fit},setsar=1,fps={frame_rate(fps)}:start_time=0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        QUALITY[quality]["replay"],
+        "-threads",
+        "4",
+        "-g",
+        nframes(30, fps),
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+    ]
+    if denoise:
+        filter_chain = audio_filter(True)
+        if filter_chain:
+            args += ["-af", filter_chain]
+    args += ["-movflags", "+faststart", dest]
+    ff(args)
 
 
 def transients(path):

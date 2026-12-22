@@ -115,6 +115,144 @@ def trail(pen, points, frame, start, fps):
 TEAM = [(209, 167, 40), (49, 118, 223)]
 YELLOW = (61, 226, 255)
 
+# Player movement heatmap mirrored from web/footheat.js: 20 cells/m fine grid
+# aggregated into 0.25 m blocks for painting on the real video frame.
+FOOT_HEAT_SCALE = 20
+FOOT_HEAT_W = 180
+FOOT_HEAT_H = 340
+FOOT_HEAT_BLOCK = 5
+FOOT_HEAT_BW = 36
+FOOT_HEAT_BH = 68
+FOOT_HEAT_RADIUS = 7
+FOOT_HEAT_ALPHA = 0.5
+HEAT_STOPS = [
+    (0.0, 36, 88, 168),
+    (0.4, 44, 178, 134),
+    (0.72, 220, 216, 62),
+    (1.0, 234, 84, 44),
+]
+
+
+def _foot_heat_step(state, floors, rally, frame, fps):
+    """Accumulate visible player feet into the same 0.25 m heat blocks as the UI."""
+    if state is None or state["rally"] is not rally or frame < state["frame"]:
+        state = {
+            "rally": rally,
+            "frame": -1,
+            "peak": 0,
+            "blocks": np.zeros((FOOT_HEAT_BH, FOOT_HEAT_BW), np.int32),
+        }
+    first = math.floor(rally["start"] * fps + 0.5)
+    start = max(state["frame"] + 1, first)
+    end = min(
+        frame,
+        math.floor(rally["end"] * fps + 0.5) - 1,
+        rally["land"][0] if rally.get("land") else float("inf"),
+    )
+    blocks = state["blocks"]
+    radius = FOOT_HEAT_RADIUS
+    for n in range(start, end + 1):
+        for track in floors:
+            xy = track.get(n)
+            if xy is None:
+                continue
+            gx = math.floor(FOOT_HEAT_W / 2 + xy[0] * FOOT_HEAT_SCALE)
+            gy = math.floor(FOOT_HEAT_H / 2 - xy[1] * FOOT_HEAT_SCALE)
+            for dy in range(-radius, radius + 1):
+                yy = gy + dy
+                if yy < 0 or yy >= FOOT_HEAT_H:
+                    continue
+                dx = math.isqrt(radius * radius - dy * dy)
+                x0 = max(0, gx - dx)
+                x1 = min(FOOT_HEAT_W - 1, gx + dx)
+                if x0 > x1:
+                    continue
+                row = blocks[yy // FOOT_HEAT_BLOCK]
+                for bx in range(x0 // FOOT_HEAT_BLOCK, x1 // FOOT_HEAT_BLOCK + 1):
+                    lo = max(x0, bx * FOOT_HEAT_BLOCK)
+                    hi = min(x1, bx * FOOT_HEAT_BLOCK + FOOT_HEAT_BLOCK - 1)
+                    if hi >= lo:
+                        row[bx] += hi - lo + 1
+                        if row[bx] > state["peak"]:
+                            state["peak"] = int(row[bx])
+    state["frame"] = frame
+    return state
+
+
+def _foot_heat_matrix(H, mats, frame, out_w):
+    """Map block-grid pixel coordinates to output frame pixels."""
+    # Source grid pixel (bx, by) -> centre of that 0.25 m block in court metres.
+    grid = np.array(
+        [[0.25, 0.0, -4.375], [0.0, -0.25, 8.375], [0.0, 0.0, 1.0]], float
+    )
+    matrix = H @ grid
+    if mats is not None:
+        m = mats[min(frame, len(mats) - 1)]
+        camera = np.array(
+            [[m[0, 0], m[0, 1], m[0, 2]], [m[1, 0], m[1, 1], m[1, 2]], [0.0, 0.0, 1.0]],
+            float,
+        )
+        matrix = camera @ matrix
+    scale = out_w / 1280
+    return np.array([[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, 1.0]]) @ matrix
+
+
+def foot_heat(pen, blocks, peak, H, mats, frame):
+    """Paint accumulated player movement density on the current real-video frame."""
+    if peak <= 0 or H is None:
+        return
+    ys, xs = np.nonzero(blocks)
+    if not len(xs):
+        return
+    grid = np.zeros((FOOT_HEAT_BH, FOOT_HEAT_BW, 4), np.uint8)
+    ratios = blocks[ys, xs].astype(np.float64) / float(peak)
+    stops = [stop[0] for stop in HEAT_STOPS]
+    for channel, index in ((2, 1), (1, 2), (0, 3)):  # BGR order
+        values = [stop[index] for stop in HEAT_STOPS]
+        grid[ys, xs, channel] = np.floor(np.interp(ratios, stops, values) + 0.5).astype(
+            np.uint8
+        )
+    grid[ys, xs, 3] = 255
+    matrix = _foot_heat_matrix(H, mats, frame, pen.image.shape[1])
+    corners = np.array(
+        [
+            [0, 0, 1],
+            [FOOT_HEAT_BW - 1, 0, 1],
+            [FOOT_HEAT_BW - 1, FOOT_HEAT_BH - 1, 1],
+            [0, FOOT_HEAT_BH - 1, 1],
+        ],
+        float,
+    )
+    projected = corners @ matrix.T
+    h, w = pen.image.shape[:2]
+    if (projected[:, 2] <= 0.02).any() or not np.isfinite(projected).all():
+        x0, y0, x1, y1 = 0, 0, w, h
+    else:
+        xy = projected[:, :2] / projected[:, 2:3]
+        x0 = max(0, int(math.floor(xy[:, 0].min())) - 2)
+        x1 = min(w, int(math.ceil(xy[:, 0].max())) + 2)
+        y0 = max(0, int(math.floor(xy[:, 1].min())) - 2)
+        y1 = min(h, int(math.ceil(xy[:, 1].max())) + 2)
+    if x1 <= x0 or y1 <= y0:
+        return
+    offset = np.array([[1.0, 0.0, -x0], [0.0, 1.0, -y0], [0.0, 0.0, 1.0]])
+    warped = cv.warpPerspective(
+        grid,
+        offset @ matrix,
+        (x1 - x0, y1 - y0),
+        flags=cv.INTER_NEAREST,
+        borderMode=cv.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    mask = warped[..., 3] != 0
+    if not mask.any():
+        return
+    region = pen.image[y0:y1, x0:x1]
+    blended = cv.addWeighted(
+        warped[..., :3], FOOT_HEAT_ALPHA, region, 1 - FOOT_HEAT_ALPHA, 0
+    )
+    region[mask] = blended[mask]
+
 
 def head_anchor(j):
     """Point above the head from face keypoints; a raised racket arm must not move it."""
@@ -228,7 +366,7 @@ def cards(pen, frame, start, tracks, launches, doubles, fps):
 
 
 def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
-           *, first=0, stop=None, index=None):
+           *, first=0, stop=None, index=None, denoise=False):
     """Render just one selected interval, keeping absolute frame indices."""
     w, h = media.size(info) if info.get("size") else media.dimensions(src)
     w, h = w - w % 2, h - h % 2
@@ -239,6 +377,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
     layers = info.get("layers", ["ball", "retain", "cards"])
     rows = info["rallies"]
     history = [[[]] for _ in floors] if "retain" in layers else None
+    foot_heat_state = None
     H = mats = None
     if floors and info.get("corners"):
         import camera
@@ -246,6 +385,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
         H = v.geometry(info["corners"], info["height"])[0]
         mats = camera.matrices(info)
     idx = index or 0
+    audio = media.audio_filters(info, denoise=True) if denoise else ""
     cmd = [
         v.FF,
         "-nostdin",
@@ -288,8 +428,10 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
         "yuv420p",
         "-c:a",
         "pcm_s16le" if dest.suffix == ".mov" else "aac",
-        str(dest),
     ]
+    if audio:
+        cmd += ["-af", audio]
+    cmd += [str(dest)]
     with original.frames(first, stop) as frames, subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         for f, raw in enumerate(frames, first):
             img = raw.copy()
@@ -302,6 +444,16 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
             if r["start"] * fps <= f < r["end"] * fps:
                 pen = Pen(img)
                 rally_start = math.ceil(r["start"] * fps)
+                if "footheat" in layers and H is not None:
+                    foot_heat_state = _foot_heat_step(foot_heat_state, floors, r, f, fps)
+                    foot_heat(
+                        pen,
+                        foot_heat_state["blocks"],
+                        foot_heat_state["peak"],
+                        H,
+                        mats,
+                        f,
+                    )
                 if "retain" in layers:
                     paths(pen, f, rally_start, floors, H, mats, history, bool(land and f > at))
                 if "bones" in layers:

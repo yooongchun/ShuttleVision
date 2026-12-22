@@ -146,9 +146,14 @@ function projectFoot(x, y) {
 }
 function drawPaths2D(c, f, r) {
   const retain = pose && data.floor && !mode && active('heatToggle');
-  $('heatKey').hidden = !retain;
-  if (!retain) return;
-  const m = cameraAt(f);
+  const heatmap = pose && data.floor && !mode && active('movementHeat');
+  $('heatKey').hidden = !retain && !heatmap;
+  if (!retain && !heatmap) {
+    footHeat = null;
+    return;
+  }
+  const m = cameraAt(f),
+    player = $('heatPlayer').value;
   c.save();
   c.beginPath();
   c.rect(0, 0, 1280, data.height);
@@ -158,7 +163,11 @@ function drawPaths2D(c, f, r) {
   // Butt caps: overlapping round caps would show as darker beads on a translucent line.
   c.lineCap = 'butt';
   c.lineJoin = 'round';
-  drawFootHistory(c, f, r);
+  footHeat = updateFootHeat(footHeat, f, r, player);
+  if (heatmap) drawFootHeatMap(c, footHeat);
+  if (retain) drawFootLines(c, footHeat);
+  updateFootReadout(player, footHeat);
+  rememberFootTransform(c, footHeat);
   c.restore();
 }
 // Anchor above the head from face keypoints, so a raised racket arm does not push the card around.

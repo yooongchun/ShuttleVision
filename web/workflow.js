@@ -127,13 +127,13 @@ async function saveSelection(rallies) {
 function confirmSelection() {
   return run(() => goStep(3, true));
 }
-function exportSelection() {
+function exportSelection(denoise = false) {
   return run(async () => {
     busy('准备导出…');
     await flushSelection();
     if (!data.rallies.some((r) => r.selected)) return notify('请至少选择一个回合');
-    busy('按原视频顺序导出已选片段…');
-    await api(id + '/export', '', { 'X-Selected': '1' });
+    busy(denoise ? '按原视频顺序导出已选片段 · 音频降噪…' : '按原视频顺序导出已选片段…');
+    await api(id + '/export', JSON.stringify({ denoise: Boolean(denoise) }), { 'X-Selected': '1' });
     location.href = `/${id}/rallies.mp4`;
   });
 }
@@ -207,7 +207,7 @@ function editIdentities(person = null) {
 }
 function initFlow() {
   for (const b of $('steps').children) b.onclick = () => {
-    if (b.dataset.step === '1') $('file').click();
+    if (b.dataset.step === '1') openImportDialog();
     else run(() => goStep(+b.dataset.step));
   };
   $('nextStep').onclick = () => run(() => goStep(step() + 1));

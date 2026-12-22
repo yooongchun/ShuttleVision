@@ -473,6 +473,11 @@ progress {
 #fields select { max-width: 100%; }
 #fields > select { width: 100%; }
 #fields .flex { flex-wrap: wrap; }
+#importDialog p { margin: 12px 0 16px; }
+.importField { display: block; margin-bottom: 6px; }
+#importPath { width: 100%; }
+.importActions { margin: 16px 0 12px; flex-wrap: wrap; }
+#importDialog small { display: block; line-height: 1.7; }
 #toast {
   position: fixed;
   bottom: 28px;

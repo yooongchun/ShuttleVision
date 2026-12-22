@@ -3,6 +3,5 @@ scipy>=1.12,<2
 opencv-python-headless>=4.10,<6
 imageio-ffmpeg>=0.5,<1
 onnxruntime>=1.18,<2
-rallycut>=0.9,<1
 ncnn>=1.0,<2
-oss2>=2.18,<3
+oss2

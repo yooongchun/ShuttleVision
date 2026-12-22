@@ -123,6 +123,9 @@ function clearOutsideLanding(r, fps) {
     pendingSeek: null,
     guardUntil: 0,
     mediaSrc: '',
+    denoise: false,
+    denoiseBusy: false,
+    exportDenoise: false,
   };
   let editSeq = 0;
   let savedSeq = 0;
@@ -340,6 +343,7 @@ function clearOutsideLanding(r, fps) {
     </div>
     <div class="sel-exportbar" data-ref="exportBar" hidden>
       <span data-ref="exportText"></span>
+      <label class="sel-denoise-opt"><input type="checkbox" data-ref="exportDenoise" /> 音频降噪</label>
       <div class="sel-space"></div>
       <button type="button" class="sel-btn lime" data-act="exportGo">确认导出</button>
       <button type="button" class="sel-btn" data-act="exportCancel">取消</button>
@@ -358,6 +362,7 @@ function clearOutsideLanding(r, fps) {
           <span class="sel-time" data-ref="time">00:00.00 / 00:00.00</span>
           <div class="sel-space"></div>
           <button class="sel-btn" data-act="slow" aria-pressed="false">慢放</button>
+          <button class="sel-btn" data-act="denoise" aria-pressed="false" title="播放降噪后的声音，关闭则播放原声">降噪</button>
           <button class="sel-btn" data-act="fullscreen">全屏</button>
           <button type="button" class="sel-btn" data-act="loop" title="回合循环 r">循环</button>
           <button type="button" class="sel-btn sel-jump" data-act="list">选回合 ↓</button>
@@ -428,6 +433,7 @@ function clearOutsideLanding(r, fps) {
       saveStatus: q('saveStatus'),
       exportBar: q('exportBar'),
       exportText: q('exportText'),
+      exportDenoise: q('exportDenoise'),
       video: q('video'),
       badge: q('badge'),
       time: q('time'),
@@ -494,7 +500,9 @@ function clearOutsideLanding(r, fps) {
       state.guardUntil = 0;
     });
     v.addEventListener('error', () => {
-      if (state.visible) notify('无法解码回放，请检查浏览器是否支持 H.264/AAC 格式的 MP4');
+      if (state.visible && !state.denoiseBusy) {
+        notify('无法解码回放，请检查浏览器是否支持 H.264/AAC 格式的 MP4');
+      }
     });
     v.addEventListener('loadedmetadata', () => {
       if (state.visible && state.pendingSeek != null) {
@@ -509,6 +517,11 @@ function clearOutsideLanding(r, fps) {
     });
     section.addEventListener('click', onSectionClick);
     refs.groupCheck.onchange = () => batchSelect(refs.groupCheck.checked);
+    if (refs.exportDenoise) {
+      refs.exportDenoise.onchange = () => {
+        state.exportDenoise = refs.exportDenoise.checked;
+      };
+    }
     refs.track.addEventListener('pointerdown', onTrackPointerDown);
   }
 
@@ -538,6 +551,9 @@ function clearOutsideLanding(r, fps) {
         state.speed = state.speed === 0.5 ? 1 : 0.5;
         refs.video.playbackRate = state.speed;
         renderTransport();
+        break;
+      case 'denoise':
+        toggleDenoise();
         break;
       case 'fullscreen':
         toggleFullscreen(section.querySelector('.sel-player'));
@@ -629,6 +645,7 @@ function clearOutsideLanding(r, fps) {
     if (state.exportOpen && refs.exportText) {
       refs.exportText.textContent = `导出 ${st.count} 个回合 · ${st.clip.toFixed(1)} 秒 · ${exportSize()}，不叠加分析内容。`;
     }
+    if (refs.exportDenoise) refs.exportDenoise.checked = state.exportDenoise;
   }
 
   function renderChips() {
@@ -879,6 +896,11 @@ function clearOutsideLanding(r, fps) {
     }
     refs.act.slow.classList.toggle('sel-on', state.speed === 0.5);
     refs.act.slow.setAttribute('aria-pressed', state.speed === 0.5);
+    if (refs.act.denoise) {
+      refs.act.denoise.classList.toggle('sel-on', state.denoise);
+      refs.act.denoise.setAttribute('aria-pressed', state.denoise ? 'true' : 'false');
+      refs.act.denoise.disabled = state.denoiseBusy;
+    }
   }
 
   function setDisabled(el, disabled) {
@@ -1492,6 +1514,9 @@ function clearOutsideLanding(r, fps) {
     state.exportOpen = false;
     state.pendingSeek = null;
     state.mediaSrc = '';
+    state.denoise = false;
+    state.denoiseBusy = false;
+    state.exportDenoise = false;
     editSeq++;
     savedSeq = editSeq;
     pendingSave = false;
@@ -1533,7 +1558,7 @@ function clearOutsideLanding(r, fps) {
   }
   function syncVideoSource() {
     // The review player may have switched to the original for close inspection.
-    const src = `/${state.id}/video.mp4`;
+    const src = `/${state.id}/${state.denoise ? 'video-denoised' : 'video'}.mp4`;
     const v = refs.video;
     if (state.mediaSrc === src) return;
     state.mediaSrc = src;
@@ -1541,6 +1566,79 @@ function clearOutsideLanding(r, fps) {
       v.src = src;
       v.load();
     } catch (e) {}
+  }
+  function liveTime(v) {
+    try {
+      return Number.isFinite(v.currentTime) ? v.currentTime : state.pendingSeek ?? 0;
+    } catch (e) {
+      return state.pendingSeek ?? 0;
+    }
+  }
+  async function toggleDenoise() {
+    if (!refs || state.denoiseBusy) return;
+    const v = refs.video;
+    const wasPlaying = !v.paused && !v.ended;
+    const time = liveTime(v);
+    const rate = state.speed;
+    const next = !state.denoise;
+    state.denoiseBusy = true;
+    renderTransport();
+    try {
+      if (next) {
+        const res = await fetch(`/${state.id}/audio-denoise?original=0`, {
+          headers: { 'X-Shuttle': '1' },
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw Error(err.error || '生成降噪音轨失败');
+        }
+      }
+      state.denoise = next;
+      state.mediaSrc = '';
+      let onError;
+      const restorePosition = () => {
+        try {
+          v.currentTime = clampRally(time, 0, totalDuration());
+        } catch (e) {
+          state.pendingSeek = time;
+        }
+        v.playbackRate = rate;
+        if (wasPlaying) {
+          const p = v.play();
+          if (p && p.catch) p.catch((err) => {
+            if (state.visible) notify('无法播放声音：' + errMsg(err));
+          });
+        }
+        renderTransport();
+      };
+      const onMetadata = () => {
+        v.removeEventListener('loadedmetadata', onMetadata);
+        v.removeEventListener('error', onError);
+        restorePosition();
+      };
+      v.addEventListener('loadedmetadata', onMetadata);
+      onError = () => {
+        v.removeEventListener('loadedmetadata', onMetadata);
+        state.denoise = false;
+        state.denoiseBusy = false;
+        state.mediaSrc = '';
+        notify('无法加载降噪音轨，已恢复原声');
+        v.addEventListener('loadedmetadata', restorePosition, { once: true });
+        syncVideoSource();
+        renderTransport();
+      };
+      v.addEventListener('error', onError, { once: true });
+      const src = `/${state.id}/${state.denoise ? 'video-denoised' : 'video'}.mp4`;
+      state.mediaSrc = src;
+      v.src = src;
+      v.load();
+      notify(next ? '已切换为降噪声音' : '已切换为原声音');
+    } catch (err) {
+      notify(errMsg(err));
+    } finally {
+      state.denoiseBusy = false;
+      renderTransport();
+    }
   }
   function show() {
     ensureDom();
@@ -1619,6 +1717,7 @@ function clearOutsideLanding(r, fps) {
       return;
     }
     pauseAndStop();
+    state.exportDenoise = state.denoise;
     state.exportOpen = true;
     renderHead();
   }
@@ -1635,7 +1734,7 @@ function clearOutsideLanding(r, fps) {
       if (!ok) throw new Error('仍有修改未保存成功，请重试保存');
       const fn = window.exportSelection;
       if (typeof fn !== 'function') throw new Error('导出接口不可用');
-      await fn();
+      await fn(state.exportDenoise);
       state.exportOpen = false;
     });
   }

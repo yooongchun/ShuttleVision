@@ -1,6 +1,7 @@
 """Resolve project media and decode the original on the preview's frame grid."""
 
 import subprocess
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,12 @@ def dimensions(path):
 def master(d, info):
     # Direct and legacy projects have only video.mp4. Never silently upscale a proxy.
     if info.get("quality") == "proxy":
+        reference = info.get("sourcePath")
+        if reference:
+            path = Path(reference).expanduser()
+            if not path.is_file():
+                raise ValueError("项目引用的原片不存在或无法访问，请恢复原文件后重试")
+            return path
         path = d / "source.mp4"
         if not path.is_file():
             raise ValueError("项目原片 source.mp4 缺失，请还原原片后重试")
@@ -32,6 +39,67 @@ def master(d, info):
 
 def size(info):
     return info["sourceSize"] if info.get("quality") == "proxy" else info["size"]
+
+
+def audio_filters(info, first=None, stop=None, *, denoise=False):
+    """Audio filter expression for export or preview clips."""
+    filters = []
+    if denoise:
+        filter_chain = v.audio_filter(True)
+        if filter_chain:
+            filters.append(filter_chain)
+    if first is not None and stop is not None:
+        filters.append(f"atrim=start={first}:end={stop},asetpts=PTS-STARTPTS")
+    return ",".join(filters)
+
+
+def denoised_video(d, info, *, original=False):
+    """Return (generating on demand) an audio-denoised copy of a replay.
+
+    The video stream is copied so resolution, frame rate and duration stay
+    identical; only the audio stream is filtered and re-encoded to AAC. The
+    source file is never modified. ``original=True`` produces the denoised
+    counterpart of the retained original for the full-resolution viewer.
+    """
+    if original:
+        if info.get("quality") != "proxy":
+            raise ValueError("当前项目没有保留原片")
+        source = master(d, info)
+    else:
+        source = d / "video.mp4"
+    if not source.is_file():
+        raise ValueError("缺少回放文件")
+    dest = d / ("source-denoised.mp4" if original else "video-denoised.mp4")
+    try:
+        if dest.is_file() and dest.stat().st_mtime >= source.stat().st_mtime:
+            return dest
+    except OSError:
+        pass
+    audio = v.audio_filter(True)
+    args = [
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "mov",
+        "-i",
+        source,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-c:v",
+        "copy",
+    ]
+    if audio:
+        args += ["-af", audio]
+    args += ["-c:a", "aac", "-movflags", "+faststart"]
+    tmp = dest.with_name(f"{dest.stem}.{uuid.uuid4().hex}.writing.mp4")
+    try:
+        v.ff([*args, tmp])
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return dest
 
 
 def video_input(path, fps, first, stop):
@@ -54,6 +122,7 @@ class Original:
     width: int
     height: int
     count: int
+    proxy: Path | None = None
 
     @contextmanager
     def frames(self, first, stop):
@@ -81,7 +150,10 @@ def inference_video(d, info):
     if info.get("quality") != "proxy":
         return path
     w, h = size(info)
-    return Original(path, info["fps"], w - w % 2, h - h % 2, round(info["duration"] * info["fps"]))
+    return Original(
+        path, info["fps"], w - w % 2, h - h % 2,
+        round(info["duration"] * info["fps"]), d / "video.mp4",
+    )
 
 
 @contextmanager
