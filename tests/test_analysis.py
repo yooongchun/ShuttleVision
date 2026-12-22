@@ -26,6 +26,55 @@ class AnalysisTests(unittest.TestCase):
         self.assertNotIn(6, tracks)
         self.assertNotEqual(tracks[5][3], tracks[7][3])
 
+    def test_multi_candidate_tracks_neighbour_peak(self):
+        raw = []
+        for f in range(40):
+            x, y = 150 + 6 * f, 220 + 0.05 * (f - 20) ** 2
+            main = [0.48, x, y]
+            # A stronger fixed peak on an adjacent court for part of the flight.
+            other = [0.78, 920 + 2 * f, 260]
+            raw.append([main] if not 12 <= f <= 18 else [[0.78, *other[1:]], main])
+        tracks = tracknet.new_tracks(raw, [], 30)
+        self.assertEqual(sorted(tracks), list(range(40)))
+        for f in range(12, 19):
+            self.assertAlmostEqual(tracks[f][1], 150 + 6 * f, delta=0.1)
+
+    def test_multi_candidate_keeps_low_score_candidate_through_gap(self):
+        raw = []
+        for f in range(22):
+            x = 100 + 9 * f
+            if f == 10:
+                raw.append([[0.65, 700, 100], [0.34, x, 250]])
+            else:
+                raw.append([[0.62, x, 250], [0.3, 800, 100]])
+        tracks = tracknet.new_tracks(raw, [], 30)
+        self.assertIn(10, tracks)
+        self.assertAlmostEqual(tracks[10][1], 190.0, delta=0.1)
+
+    def test_static_low_confidence_artifacts_are_filtered(self):
+        raw = [[[0.45, 500 + 0.08 * f, 300 + 0.06 * f]] for f in range(80)]
+        self.assertEqual(tracknet.new_tracks(raw, [], 30), {})
+
+    def test_multi_candidate_follows_main_ball_at_impact(self):
+        raw = []
+        for f in range(30):
+            if f < 15:
+                x, y = 200 + 10 * f, 100 + 8 * f
+            else:
+                x, y = 350 - 10 * (f - 15), 220 + 8 * (f - 15)
+            raw.append([[0.6, x, y]])
+        tracks = tracknet.new_tracks(raw, [], 30)
+        self.assertEqual(len(tracks), 30)
+        self.assertEqual((tracks[14][1], tracks[14][2]), (340.0, 212.0))
+        self.assertEqual((tracks[15][1], tracks[15][2]), (350.0, 220.0))
+
+    def test_multi_candidate_does_not_bridge_long_absence(self):
+        raw = [[[0.7, 300 + 4 * f, 200]] if f < 10 or f >= 30 else [] for f in range(40)]
+        tracks = tracknet.new_tracks(raw, [], 30)
+        self.assertEqual(sorted(tracks), list(range(10)) + list(range(30, 40)))
+        self.assertNotIn(15, tracks)
+        self.assertNotEqual(tracks[9][3], tracks[30][3])
+
     def test_no_interpolation_across_cut(self):
         track = {i: [v.np.zeros(2), v.np.ones((17, 3)), False] for i in (0, 1, 2, 4, 5, 6)}
         players.smooth(track, {3}, 30)

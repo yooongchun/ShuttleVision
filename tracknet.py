@@ -169,19 +169,255 @@ def infer_ranges(path, height, report, ranges, on_result=None):
     return results
 
 
+def _segments(n, cuts):
+    """Maximal runs of non-cut frames as [start, stop) pairs."""
+    blocked = {int(c) for c in cuts}
+    segs = []
+    lo = 0
+    for f in range(n + 1):
+        if f == n or f in blocked:
+            if lo < f:
+                segs.append((lo, f))
+            lo = f + 1
+    return segs
+
+
+def _candidate_score(cand, height=720):
+    """Unary score for a candidate: favour confident, mid-frame detections."""
+    _, x, y, s = cand
+    value = 4.0 * (s - 0.20) + 2.0 * max(0.0, s - 0.55)
+    if s >= 0.42:
+        value += 0.35
+    # Candidates at the extreme border are usually partial cut-offs.
+    if x < 2 or x > 1278 or y < 2 or y > height - 2:
+        value -= 0.1
+    return value
+
+
+def _candidate_link(prev2, last, cand, fps):
+    """Cost of linking two candidates.
+
+    The link is refused when it exceeds the speed bound.  A smooth continuation
+    uses constant-velocity prediction; a real hit may turn, but is charged a
+    fixed impact cost so unrelated distant peaks cannot be joined cheaply.
+    """
+    lf, lx, ly, _ = last
+    cf, cx, cy, _ = cand
+    dt = cf - lf
+    if dt <= 0 or dt > max(1, nframes(10, fps)):
+        return None
+    dist = math.hypot(cx - lx, cy - ly)
+    step_limit = pace(195, fps)
+    if dist > step_limit * dt * 1.12:
+        return None
+    if prev2 is not None:
+        pf, px, py, _ = prev2
+        span = lf - pf
+        if span > 0:
+            vx, vy = (lx - px) / span, (ly - py) / span
+        else:
+            vx = vy = 0.0
+        speed = math.hypot(vx, vy)
+        pred_x, pred_y = lx + vx * dt, ly + vy * dt
+        innov = math.hypot(cx - pred_x, cy - pred_y)
+        sigma = max(4.0, 4.0 + 0.17 * speed) * 30.0 / fps
+        sigma *= 1.0 + 0.15 * (dt - 1)
+        smooth = min(10.0, (innov / sigma) ** 1.3)
+        # Abrupt direction/velocity changes are allowed at an explicit cost,
+        # bounded by the innovation to avoid hopping to another court's ball.
+        impact = 0.35 + 0.007 * innov * 30.0 / fps
+        transition = min(smooth, impact)
+        # Penalise a long stationary chain: moving-lit artefacts are not a ball.
+        if dist < 1.2 * 30.0 / fps and speed < 1.5 * 30.0 / fps:
+            transition += 0.24
+    else:
+        sigma = 7.0 * 30.0 / fps * (1.0 + 0.15 * (dt - 1))
+        transition = min(14.0, (dist / sigma) ** 1.4)
+    transition += 0.30 * (dt - 1)
+    return transition
+
+
+def _best_chain(raw, lo, hi, fps, height=720.0, beam_size=48):
+    """Beam search for the most plausible multi-candidate path in [lo, hi)."""
+    beams = []  # (score, last_candidate, prev2_candidate, node_index)
+    nodes = []  # (candidate, parent_index)
+    best_idx, best_score = None, -1e18
+    max_dt = nframes(10, fps)
+    for f in range(lo, hi):
+        options = [o for o in raw[f] if o and o[0] >= 0.08]
+        candidates = [
+            (f, float(o[1]), float(o[2]), float(o[0])) for o in options[:3]
+        ]
+        candidates.sort(key=lambda c: -c[3])
+        following = []
+        # Keep existing candidates alive through missing frames.
+        for score, last, prev2, idx in beams:
+            if f - last[0] <= max_dt:
+                following.append((score - 0.35, last, prev2, idx))
+        # Allow a new track to start only from a reasonably confident detection.
+        for cand in candidates:
+            if cand[3] < 0.22:
+                continue
+            score = _candidate_score(cand, height) - 0.9
+            nodes.append((cand, None))
+            following.append((score, cand, None, len(nodes) - 1))
+        # Extend every surviving beam with every candidate on this frame.
+        for score, last, prev2, idx in beams:
+            if f - last[0] > max_dt:
+                continue
+            for cand in candidates:
+                cost = _candidate_link(prev2, last, cand, fps)
+                if cost is None:
+                    continue
+                value = score + _candidate_score(cand, height) - cost
+                nodes.append((cand, idx))
+                following.append((value, cand, last, len(nodes) - 1))
+        if not following:
+            beams = []
+            continue
+        following.sort(key=lambda item: item[0], reverse=True)
+        kept = []
+        seen = set()
+        for item in following:
+            score, cand, prev2, idx = item
+            key = (cand, prev2)
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(item)
+            if score > best_score:
+                best_score, best_idx = score, idx
+            if len(kept) >= beam_size:
+                break
+        beams = kept
+    if best_idx is None:
+        return []
+    chain = []
+    index = best_idx
+    while index is not None:
+        cand, index = nodes[index]
+        chain.append(cand)
+    chain.reverse()
+    return chain
+
+
+def _split_flight_groups(chain, fps):
+    """Split a selected path into displayable flights at gaps and sharp turns."""
+    groups = []
+    current = []
+    step = nframes(1, fps)
+    for point in chain:
+        f, x, y, _ = point
+        if current:
+            prev = current[-1]
+            gap = f - prev[0]
+            if gap > nframes(3, fps):
+                groups.append(current)
+                current = []
+            elif len(current) > 1:
+                prior = next((q for q in reversed(current[:-1]) if q[0] <= prev[0] - step), None)
+                if prior is not None:
+                    span = prev[0] - prior[0]
+                    pvx = (prev[1] - prior[1]) / span
+                    pvy = (prev[2] - prior[2]) / span
+                    speed = math.hypot(pvx, pvy)
+                    vx = (x - prev[1]) / gap
+                    vy = (y - prev[2]) / gap
+                    if math.hypot(vx - pvx, vy - pvy) > pace(max(12.0, 0.85 * speed), fps):
+                        groups.append(current)
+                        current = []
+        current.append(point)
+    if current:
+        groups.append(current)
+    return groups
+
+
 def new_tracks(raw, cuts, fps):
-    """Split at cuts, abrupt direction changes and gaps before fitting 3-D."""
-    blocked = set(cuts)
+    """Track the shuttle across multiple candidates instead of always taking max.
+
+    Each 8-frame TrackNet window may return up to three peaks.  A beam search
+    links them with a constant-velocity model, a confidence score and a dynamic
+    speed bound, so a neighbouring court's stronger peak or a short low-score
+    dropout does not break the current flight.  A second pass on uncovered
+    intervals extracts quieter flights without allowing them to steal points from
+    the strongest chain.  Output retains the legacy ``[frame, x, y, group, score]``
+    shape so 3-D fitting and replay rendering stay compatible.
+    """
+    good = {}
+    chains = []
+    legacy = {}
+    height = max([o[2] for frame in raw for o in frame if o] or [720.0])
+    pending = _segments(len(raw), cuts)
+    while pending:
+        lo, hi = pending.pop(0)
+        if lo >= hi or not any(raw[f] for f in range(lo, hi)):
+            continue
+        chain = _best_chain(raw, lo, hi, fps, height)
+        if not chain:
+            continue
+        xs = [p[1] for p in chain]
+        ys = [p[2] for p in chain]
+        span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+        if len(chain) < nframes(3, fps) or span < 18:
+            # Preserve the legacy behaviour on very short snippets rather than
+            # repeatedly extracting one noisy candidate.
+            for f, row in _legacy_tracks(raw, lo, hi, fps).items():
+                legacy.setdefault(f, row)
+            continue
+        chains.append(chain)
+        first, last = chain[0][0], chain[-1][0]
+        if first > lo:
+            pending.insert(0, (lo, first))
+        if last + 1 < hi:
+            pending.insert(0, (last + 1, hi))
+
+    gid = 0
+    for chain in sorted(chains, key=lambda c: c[0][0]):
+        for group in _split_flight_groups(chain, fps):
+            count = len(group)
+            mean_score = sum(p[3] for p in group) / count
+            xs = [p[1] for p in group]
+            ys = [p[2] for p in group]
+            span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+            frames = [p[0] for p in group]
+            travel = sum(
+                math.hypot(group[i][1] - group[i - 1][1], group[i][2] - group[i - 1][2])
+                for i in range(1, count)
+            )
+            speed = travel / max(1.0, (frames[-1] - frames[0]) / fps)
+            if count < nframes(3, fps) or span < 18 or mean_score < 0.24:
+                continue
+            # A long, slow, low-confidence line is a static background artefact
+            # (advertising board, curtain fold, net post), not a flying ball.
+            if speed < 9.0 and mean_score < 0.62:
+                continue
+            if mean_score < 0.42 and (count < nframes(8, fps) or span < 35):
+                continue
+            gid += 1
+            for f, x, y, score in group:
+                good[f] = [f, x, y, gid, score]
+    # Fallback tracks receive unique groups after the main chains so a coincident
+    # numeric id can never join unrelated flights.
+    legacy_groups = {}
+    for f in sorted(legacy):
+        row = legacy[f]
+        key = (row[3],)
+        if key not in legacy_groups:
+            gid += 1
+            legacy_groups[key] = gid
+        good.setdefault(f, [f, row[1], row[2], legacy_groups[key], row[4]])
+    return good
+
+
+def _legacy_tracks(raw, lo, hi, fps):
+    """Original strongest-first tracker, used only for very short residues."""
     step = nframes(1, fps)
     runs = []
     run = []
-    for f, options in enumerate(raw):
-        if f in blocked:
-            run = []
+    for f in range(lo, hi):
+        if not raw[f]:
             continue
-        if not options:
-            continue
-        score, x, y = options[0]
+        score, x, y = raw[f][0]
         if score < 0.25:
             continue
         p = np.array([x, y])
@@ -192,9 +428,6 @@ def new_tracks(raw, cuts, fps):
             if dt > nframes(3, fps) or np.linalg.norm(vel) > pace(195, fps):
                 run = []
             elif len(run) > 1:
-                # The incoming velocity is compared with the one a tuning-rate step
-                # earlier. Over adjacent frames at a higher rate the change is mostly
-                # position noise, which would split real flights.
                 i = len(run) - 1
                 while i >= 0 and run[i][0] > f - step:
                     i -= 1
@@ -249,23 +482,6 @@ def inpaint_net():
     except Exception as exc:
         print(f"InpaintNet 不可用，已跳过轨迹补全: {exc}", file=sys.stderr)
         return None
-
-
-def _segments(n, cuts):
-    """Maximal runs of non-cut frames as [start, stop) pairs.
-
-    Cut frames break the trajectory, so a dropout is never bridged across a
-    scene change.
-    """
-    blocked = {int(c) for c in cuts}
-    segs = []
-    lo = 0
-    for f in range(n + 1):
-        if f == n or f in blocked:
-            if f > lo:
-                segs.append((lo, f))
-            lo = f + 1
-    return segs
 
 
 def _inpaint_mask(y, vis, th_h, max_gap=None):
