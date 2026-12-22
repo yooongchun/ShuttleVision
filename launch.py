@@ -98,6 +98,19 @@ def diagnostics(v):
             raise RuntimeError(f"{name} 推理自检失败")
         print(f"{name} {net.backend} inference: OK")
         del net, pred
+    try:
+        import huji_engine
+        if all(huji_engine.available(kind) for kind in huji_engine.KINDS):
+            huji_engine.verify_models()
+            for kind in huji_engine.KINDS:
+                probs = huji_engine.self_check(kind)
+                if not v.np.isfinite(probs).all():
+                    raise RuntimeError("Huji 推理自检失败")
+            print("Huji YOLO11n-cls (单打/双打) ncnn inference: OK")
+        else:
+            print("Huji 回合分类器: not installed (optional)")
+    except Exception as exc:
+        print("Huji 回合分类器: " + str(exc)[:100])
     if tracknet.INPAINT_MODEL.is_file():
         run = tracknet.inpaint_net()
         if run is None:

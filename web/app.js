@@ -103,7 +103,7 @@ async function load(target) {
   setReplaySource(false);
   $('seek').max = data.duration;
   $('masterView').hidden = data.quality !== 'proxy';
-  $('replayInfo').textContent = data.size ? `${mediaDescription()} · ${+data.fps.toFixed(3)} fps · ` : '';
+  $('replayInfo').textContent = data.size ? `${mediaDescription()} · ${+data.fps.toFixed(3)} fps${data.rallies_engine === 'huji' ? ' · Huji 回合分类' : data.rallies_engine === 'rallycut' ? ' · RallyCut 切分' : ''} · ` : '';
   showStep(true);
   window.scrollTo(0, 0);
   $('busy').close();

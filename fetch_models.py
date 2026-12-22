@@ -25,6 +25,16 @@ TRACKNET_URL = (
 TRACKNET_SHA = "248dc95209cb7d7b6951d9c43221d4725d17034543930cecb555ac926f9cc491"
 YOLO_URL = "https://huggingface.co/Xenova/yolov8n-pose/resolve/main/onnx/model.onnx"
 YOLO_SHA = "04f6d2416266f2aba6c5ba8b26de33ed9eba3279f972ac02e33f9f1366547586"
+HUJI_DIR = MODELS / "huji"
+HUJI_URL = "https://raw.githubusercontent.com/hhoao/huji-algorithm/main/src/resources/ncnn_models/badminton/"
+HUJI_FILES = {
+    "singles/model.ncnn.param": "69a014f1925f07d482f7b2e037b49eea21c4ee86f8851ee1d15389088494a1a6",
+    "singles/model.ncnn.bin": "34a58a11762e1575d94d93807a16fc7056c342b6b8a0867b61ffbede0c75d358",
+    "singles/metadata.yaml": "ef3fb0da08bd38aa523dd9fa85d3550bce2dd0c3c56afe705effc0f90ce579d1",
+    "doubles/model.ncnn.param": "69a014f1925f07d482f7b2e037b49eea21c4ee86f8851ee1d15389088494a1a6",
+    "doubles/model.ncnn.bin": "cdd8a49a12a745a9c80a05c3ddfa655821acca51985889663f519b901dc89506",
+    "doubles/metadata.yaml": "9c8d755938c2130ddae4fb5f4a29583af53c27b7e29641f011fcdc76d906bcf9",
+}
 INPAINT_DRIVE_ID = "1CfzE87a0f6LhBp0kniSl1-89zaLCZ8cA"
 
 _UA = {"User-Agent": "ShuttleVision/1.0 (local setup)"}
@@ -186,6 +196,28 @@ def ensure_yolo(report=lambda s: None):
     return True
 
 
+def ensure_huji(report=lambda s: None):
+    """Download the small AGPL-3.0 Huji YOLO11n-cls badminton classifiers."""
+    if all((HUJI_DIR / name).is_file() and _sha256(HUJI_DIR / name) == digest
+           for name, digest in HUJI_FILES.items()):
+        report("Huji 回合分类器: 已安装")
+        return True
+    try:
+        from runtime_paths import WORK
+        if (WORK / "ncnn").is_dir() and not _venv_has("ncnn"):
+            report("  ncnn 本地目录可用，但 --check 建议在 .venv 安装 ncnn")
+    except Exception:
+        pass
+    ok = True
+    for name, digest in HUJI_FILES.items():
+        dest = HUJI_DIR / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not _download(HUJI_URL + name, dest, digest, report):
+            ok = False
+    report("Huji 回合分类器: OK" if ok else "Huji 回合分类器: 下载不完整，可稍后重试")
+    return ok
+
+
 def ensure_inpaintnet(report=lambda s: None):
     if (MODELS / "inpaintnet_cpu.onnx").is_file():
         report("InpaintNet (轨迹补全): 已安装")
@@ -228,4 +260,5 @@ def fetch_all(report=lambda s: None):
     report("=== 可选模型 ===")
     ensure_tracknet(report)
     ensure_yolo(report)
+    ensure_huji(report)
     ensure_inpaintnet(report)

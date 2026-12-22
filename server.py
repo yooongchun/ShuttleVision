@@ -33,6 +33,26 @@ lock = threading.Lock()
 thumb_slots = threading.Semaphore(2)
 
 
+def huji_engine_available():
+    try:
+        import huji_engine
+        return all(huji_engine.available(kind) for kind in huji_engine.KINDS)
+    except Exception:
+        return False
+
+
+def huji_ready():
+    """Models present and ncnn runtime can actually load a classifier."""
+    try:
+        import huji_engine
+        if not all(huji_engine.available(kind) for kind in huji_engine.KINDS):
+            return False
+        huji_engine.self_check("singles")
+        return True
+    except Exception:
+        return False
+
+
 def load(d):
     # Retain legacy hand-edited fields while recomputing floor projections.
     info = json.loads((d / "analysis.json").read_text(encoding="utf8"))
@@ -142,25 +162,47 @@ def analyse(d, name, quality="proxy"):
             report(23, "读取回放参数")
             scan = v.probe(dest)
 
-            # RallyCut (pose + audio) segmentation; fall back to the ball-tracker.
+            # Rally recognition: Huji play-state classifier first, then RallyCut
+            # (pose + audio), then the existing ball-tracker as last resort.
             rows = []
+            engine = ""
             try:
-                import rallycut_engine
+                import huji_engine
 
-                def rc_report(t):
+                def huji_report(t):
                     frac = min(1.0, t / max(1e-6, scan["duration"]))
                     report(23 + int(65 * frac),
-                           f"RallyCut 姿态切分 · {t:.0f} / {scan['duration']:.0f} 秒")
+                           f"Huji 比赛状态识别 · {t:.0f} / {scan['duration']:.0f} 秒")
 
-                rows = rallycut_engine.detect_rallies(dest, scan, progress=rc_report)
+                rows, meta = huji_engine.detect_rallies(dest, scan, progress=huji_report, info=scan)
+                if rows:
+                    engine = "huji"
+                    scan["huji"] = meta
             except Exception as exc:
-                print(f"RallyCut 切分不可用，回退球影切分：{exc}", file=sys.stderr)
+                print(f"Huji 分类不可用，尝试 RallyCut：{exc}", file=sys.stderr)
+            if not rows:
+                try:
+                    import rallycut_engine
+
+                    def rc_report(t):
+                        frac = min(1.0, t / max(1e-6, scan["duration"]))
+                        report(23 + int(65 * frac),
+                               f"RallyCut 姿态切分 · {t:.0f} / {scan['duration']:.0f} 秒")
+
+                    rows = rallycut_engine.detect_rallies(dest, scan, progress=rc_report)
+                    if rows:
+                        engine = "rallycut"
+                except Exception as exc:
+                    print(f"RallyCut 切分不可用，回退球影切分：{exc}", file=sys.stderr)
+            if not rows:
                 scan = v.detect(dest, report, direct=quality == "direct")
 
             out = v.finish(scan, name, sha, report, quality)
             if rows:
                 out["rallies"] = rows
-                out["rallies_engine"] = "rallycut"
+                out["rallies_engine"] = engine
+            if scan.get("huji"):
+                out["huji"] = scan["huji"]
             out["sourceSize"] = source_size
             if quality == "proxy":
                 src.replace(d / "source.mp4")
@@ -440,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", "0"))
             if path == "/engines" and not post:
                 return self.send(
-                    {"tracknet": tracknet.MODEL.is_file(), "pose": players.MODEL.is_file()}
+                    {"tracknet": tracknet.MODEL.is_file(), "pose": players.MODEL.is_file(), "huji": huji_ready()}
                 )
             if path == "/upload" and post:
                 quality = self.headers.get("X-Quality", "proxy")
