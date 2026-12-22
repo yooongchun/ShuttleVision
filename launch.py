@@ -135,11 +135,41 @@ def main():
     commands.add_argument(
         "--check", action="store_true", help="Test codecs and installed models, then exit"
     )
+    commands.add_argument(
+        "--upload-models", action="store_true", help="Upload local model weights to OSS"
+    )
+    commands.add_argument(
+        "--download-models", action="store_true", help="Download model weights from OSS"
+    )
     parser.add_argument("--port", type=int, default=os.getenv("SHUTTLE_PORT", "8765"))
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     if args.setup:
         return setup()
+    if args.upload_models:
+        if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
+            return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
+        import model_store
+
+        try:
+            model_store.upload_models(print)
+            return 0
+        except Exception as exc:
+            print(f"OSS 上传失败：{exc}", file=sys.stderr)
+            return 1
+    if args.download_models:
+        if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
+            return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
+        import model_store
+
+        try:
+            if not model_store.download_models(print):
+                print("未配置 OSS 模型仓库；请设置 SHUTTLE_OSS_* 或 local.json 的 oss 配置", file=sys.stderr)
+                return 2
+            return 0
+        except Exception as exc:
+            print(f"OSS 下载失败：{exc}", file=sys.stderr)
+            return 1
     if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
         return subprocess.call([str(PYTHON), "-I", str(ROOT / "launch.py"), *sys.argv[1:]])
     try:

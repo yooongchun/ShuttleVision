@@ -51,9 +51,45 @@
 
 模型文件和 NCNN 运行时来自 [Huji Algorithm](https://github.com/hhoao/huji-algorithm) 的 `badminton/singles` 与 `badminton/doubles`，安装脚本会从上游固定地址下载并做 SHA-256 校验：`models/huji/{singles,doubles}/model.ncnn.param`、`model.ncnn.bin`、`metadata.yaml`。模型元数据标注为 AGPL-3.0；使用时请遵守授权并在分发时保留归属。推理约每秒采样 6 帧，输出 pickball/playball/transition 概率与对打时间窗。当前单双打由已有姿态检测自动判断。
 
+## OSS 模型同步（可选）
+
+模型可从自己的阿里云 OSS Bucket 同步，避免每次 `--setup` 重复从 HuggingFace / GitHub / Google Drive 下载。上传和下载凭证只从环境变量或本机 `.gitignore` 中的 `local.json` 读取，不写入仓库。
+
+设置 OSS 配置（环境变量在 PowerShell 中为 `$env:NAME = "value"`，bash/zsh 中为 `export NAME="value"`；也可写入 `local.json` 的 `oss` 对象）：
+
+```json
+{
+  "oss": {
+    "endpoint": "oss-cn-hangzhou-internal.aliyuncs.com",
+    "bucket": "your-bucket",
+    "access_key_id": "your-access-key-id",
+    "access_key_secret": "your-access-key-secret",
+    "prefix": "shuttlevision/models"
+  }
+}
+```
+
+对应环境变量：`SHUTTLE_OSS_ENDPOINT`、`SHUTTLE_OSS_BUCKET`、`SHUTTLE_OSS_ACCESS_KEY_ID`、`SHUTTLE_OSS_ACCESS_KEY_SECRET`、`SHUTTLE_OSS_PREFIX`。临时 STS 凭证可加 `SHUTTLE_OSS_SECURITY_TOKEN` / `security_token`。
+
+上传当前本地可用的运行时模型和清单（需要 `.venv` 或已经安装依赖）：
+
+```sh
+python -I launch.py --upload-models
+```
+
+清单位于 `<prefix>/model-manifest.json`，保存每个文件的相对路径、大小和 SHA-256。上传内容包括 `tracknet3_cpu.onnx`、`yolov8n-pose/model.onnx`、Huji 单双打模型和 `inpaintnet_cpu.onnx`（本机存在时）；不会上传 `TrackNetV3_ckpts.zip`、`TrackNet_best.pt` 或其他临时文件。
+
+随后执行正常的 `--setup` 时会优先读取 OSS 清单，已有且校验一致的文件跳过，缺失或不一致的文件下载到 `models/` 并严格校验；OSS 未配置、凭证缺失或对象损坏时打印原因，自动回退到下面的上游下载地址，不影响已有模型使用。也可手动执行：
+
+```sh
+python -I launch.py --download-models
+```
+
+Bucket 无需公开读：使用私有读权限和访问凭证即可。清单中只允许上面列出的固定相对路径，防止将远端路径写到模型目录之外。
+
 ## 可选模型
 
-请先核对对应模型的许可条款。`--setup` 会自动下载并转换下面的模型（网络失败时会跳过并提示，不影响启动；之后可离线重跑）。下面命令里的 `python` 指项目的 `.venv/bin/python`（Windows 为 `.venv\Scripts\python.exe`）。若已有模型文件，可直接复制到对应目录，不需要再次转换。模型加载前校验 SHA-256；不要用其他权重覆盖同名文件。
+请先核对对应模型的许可条款。`--setup` 会优先同步 OSS 模型仓库，未配置或失败时自动下载并转换下面的模型（网络失败时会跳过并提示，不影响启动；之后可离线重跑）。下面命令里的 `python` 指项目的 `.venv/bin/python`（Windows 为 `.venv\Scripts\python.exe`）。若已有模型文件，可直接复制到对应目录，不需要再次转换。模型加载前校验 SHA-256；不要用其他权重覆盖同名文件。
 
 ### TrackNetV3
 
@@ -100,6 +136,7 @@ python -I prepare_inpaint.py path/to/InpaintNet_best.pt
 | `web/selection.js` / `web/selection.css` | 回合卡片、时长筛选和时间轴校正 |
 | `selected_inference.py` | 按选区执行精细推理与缓存 |
 | `fetch_models.py` / `launch.py` | 首次安装、可选模型下载与自检 |
+| `model_store.py` | OSS 模型上传、清单、下载校验与回退 |
 | `vision.py` | 转码、运动检测、回合切分、标定与三维拟合 |
 | `huji_engine.py` | Huji 回合分类器、NCNN 推理与时间窗合并 |
 | `rallycut_engine.py` | RallyCut 姿态/音频切分回退 |

@@ -258,6 +258,17 @@ def ensure_inpaintnet(report=lambda s: None):
 def fetch_all(report=lambda s: None):
     """Download and convert every optional model; never raises on network errors."""
     report("=== 可选模型 ===")
+    try:
+        import model_store
+
+        used = model_store.download_models(report)
+    except Exception as exc:
+        used = False
+        report(f"OSS 模型仓库不可用，改用上游下载：{exc}")
+    if used:
+        report("使用 OSS 已同步的模型文件，跳过上游下载")
+        # Conversion outputs are part of the OSS manifest. Keep these calls for
+        # idempotent verification and legacy local caches.
     ensure_tracknet(report)
     ensure_yolo(report)
     ensure_huji(report)
