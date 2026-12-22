@@ -96,7 +96,6 @@ async function load(target) {
   rawPose = a.workflow.step >= 4 ? await api(target + '/players') : null;
   replayRows = [];
   if (a.workflow.step === 1) a.workflow.step = 2;
-  $('heatPlayer').replaceChildren();
   data = a;
   id = target;
   idx = 0;
@@ -110,6 +109,7 @@ async function load(target) {
   $('seek').max = data.duration;
   $('masterView').hidden = data.quality !== 'proxy';
   $('replayInfo').textContent = data.size ? `${mediaDescription()} · ${+data.fps.toFixed(3)} fps${data.rallies_engine === 'huji' ? ' · Huji 回合分类' : data.rallies_engine === 'rallycut' ? ' · RallyCut 切分' : ''} · ` : '';
+  document.title = `${data.name} · ShuttleVision`;
   showStep(true);
   window.scrollTo(0, 0);
   $('busy').close();
@@ -288,7 +288,7 @@ function replayLayers() {
   if (pose && active('speedTag')) layers.push('cards');
   if (pose && active('heatToggle')) layers.push('retain');
   if (pose && data.floor && active('movementHeat')) layers.push('footheat');
-  return { layers, player: pose ? $('heatPlayer').value : 'all' };
+  return { layers, player: 'all' };
 }
 function setExportLayer(config, name, enabled) {
   const layers = (config.layers || []).filter((layer) => layer !== name);
@@ -307,7 +307,14 @@ $('export').onclick = () => {
     return sum + end - start;
   }, 0);
   $('formTitle').textContent = '导出复盘视频';
-  $('fields').innerHTML = `<p>${rows().length} 个回合 · ${clock(duration)} · ${exportSize()}。按当前实拍画面导出，不包含 3D 窗口。</p><label>人体骨架<input id="exportBones" type="checkbox" ${bonesEnabled ? 'checked' : ''} ${bonesAvailable ? '' : 'disabled'} /></label>${bonesAvailable ? '' : '<p>尚未完成与当前标定一致的姿态分析，无法导出人体骨架。</p>'}<label>移动热力图<input id="exportFootHeat" type="checkbox" ${footHeatEnabled ? 'checked' : ''} ${footHeatAvailable ? '' : 'disabled'} /></label>${footHeatAvailable ? '<p>移动热力图按当前「分析对象」和本回合累计位置绘制。</p>' : '<p>需先标定球场并完成姿态分析，才能导出移动热力图。</p>'}<label>音频降噪<input id="exportDenoise" type="checkbox" ${denoiseActive ? 'checked' : ''} /></label>`;
+  $('fields').innerHTML = `<p><b>${rows().length} 个回合</b> · ${clock(duration)} · ${exportSize()}<br />按当前实拍画面导出，不包含 3D 窗口。</p>
+    <div class="exportOptions">
+      <label>人体骨架<input id="exportBones" type="checkbox" ${bonesEnabled ? 'checked' : ''} ${bonesAvailable ? '' : 'disabled'} /></label>
+      ${bonesAvailable ? '' : '<p>尚未完成与当前标定一致的姿态分析，无法导出人体骨架。</p>'}
+      <label>移动热力图<input id="exportFootHeat" type="checkbox" ${footHeatEnabled ? 'checked' : ''} ${footHeatAvailable ? '' : 'disabled'} /></label>
+      ${footHeatAvailable ? '' : '<p>需先标定球场并完成姿态分析，才能导出移动热力图。</p>'}
+      <label>音频降噪<input id="exportDenoise" type="checkbox" ${denoiseActive ? 'checked' : ''} /></label>
+    </div>`;
   $('applyForm').textContent = '确认导出';
   $('form').returnValue = '';
   $('form').onclose = () => {
@@ -413,12 +420,19 @@ function refresh() {
   $('col4').textContent = final ? '跑动距离' : '姿态';
   rows().forEach((r, i) => {
     const tr = document.createElement('tr');
+    tr.className = 'rallyRow';
     const ball = hasAnalysis(r, 'tracknet') ? '已识别' : hasAnalysis(r, 'opencv') ? '快速识别' : '待分析';
+    const ballReady = hasAnalysis(r, 'tracknet') || hasAnalysis(r, 'opencv');
+    const poseReady = hasAnalysis(r, 'pose');
     for (const txt of [String(originalNumber(r)).padStart(2, '0'), `${(r.end - r.start).toFixed(1)} 秒`,
-        final ? '—' : ball, final ? '—' : hasAnalysis(r, 'pose') ? '已识别' : '待分析']) {
+        final ? '—' : ball, final ? '—' : poseReady ? '已识别' : '待分析']) {
       tr.insertCell().textContent = txt;
     }
+    tr.cells[0].className = 'rallyIndex';
+    tr.cells[2].className = final ? '' : ballReady ? 'statusText done' : 'statusText todo';
+    tr.cells[3].className = final ? '' : poseReady ? 'statusText done' : 'statusText todo';
     tr.tabIndex = 0;
+    tr.setAttribute('aria-label', `回合 ${originalNumber(r)}，点击定位`);
     tr.onclick = () => goto(i);
     tr.onkeydown = (e) => {
       if (e.key === 'Enter') goto(i);
@@ -510,8 +524,14 @@ function toggle() {
   video.play().catch((e) => notify(e.message));
 }
 $('play').onclick = toggle;
-video.onplay = () => ($('play').textContent = 'Ⅱ');
-video.onpause = () => ($('play').textContent = '▶');
+video.onplay = () => {
+  $('play').textContent = 'Ⅱ';
+  $('play').setAttribute('aria-label', '暂停');
+};
+video.onpause = () => {
+  $('play').textContent = '▶';
+  $('play').setAttribute('aria-label', '播放');
+};
 for (let k of ['speed', 'loop', 'tail', 'speedTag'])
   $(k).onclick = () => {
     $(k).setAttribute('aria-pressed', $(k).classList.toggle('on'));

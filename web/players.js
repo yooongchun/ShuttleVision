@@ -70,17 +70,12 @@ function playerAt(f, [x, y]) {
   });
   return nearest;
 }
-function visiblePlayer(side) {
-  const player = $('heatPlayer').value;
-  return player === 'all' || +player === side;
-}
 function drawPlayers2D(c, f) {
   if (!pose || !active('bones') || mode) return;
   c.save();
   c.lineCap = 'round';
   c.lineJoin = 'round';
   tracks.forEach((track, side) => {
-    if (!visiblePlayer(side)) return;
     const row = track.get(f);
     if (!row) return;
     const j = row[4],
@@ -153,7 +148,7 @@ function drawPaths2D(c, f, r) {
     return;
   }
   const m = cameraAt(f),
-    player = $('heatPlayer').value;
+    player = 'all';
   c.save();
   c.beginPath();
   c.rect(0, 0, 1280, data.height);
@@ -193,7 +188,6 @@ function drawCards(c, f, r) {
   c.textAlign = 'left';
   c.textBaseline = 'alphabetic';
   tracks.forEach((track, side) => {
-    if (!visiblePlayer(side)) return;
     const row = track.get(f);
     if (!row) return;
     // Speed is shown only ~1.5 s after the hit, so it is never read as a live value.

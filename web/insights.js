@@ -1,5 +1,5 @@
 'use strict';
-// Single report for the selected rallies; the player picker also controls the video overlay.
+// Single report for the selected rallies, always aggregating all detected players.
 let reportData = null, requestId = 0, launches = [];
 
 function metricGrid(metrics, key, title, unit) {
@@ -17,11 +17,9 @@ function metricGrid(metrics, key, title, unit) {
 function renderInsights() {
   if (!reportData || step() !== 5) return;
   const rallies = reportData.rallies;
-  const player = pose ? $('heatPlayer').value : 'all';
-  const all = player === 'all';
-  const metrics = (r) => all ? r.players : r.players.filter((_, i) => i === +player);
-  const shots = (r) => r.shots.filter((q) => all || q.player === +player);
-  const who = !pose ? '已选回合' : all ? '全部球员' : playerLabel(+player);
+  const metrics = (r) => r.players;
+  const shots = (r) => r.shots;
+  const who = !pose ? '已选回合' : '全部球员';
   $('reportName').textContent = `${data.name} · ${who} · ${rallies.length} 段`;
   $('count').textContent = `${rallies.length} 段 · ${who}`;
   const duration = rallies.reduce((n, r) => n + r.duration, 0);
@@ -42,7 +40,7 @@ function renderInsights() {
     ['最长回合', `${longest.toFixed(1)} 秒`],
   ];
   if (observed(ms)) {
-    stats.push(['击球次数（估算）', events.length], [all ? '合计跑动' : '跑动距离', meters(ms)],
+    stats.push(['击球次数（估算）', events.length], ['合计跑动', meters(ms)],
       ['平均速度', seconds ? `${(distance(ms) / seconds).toFixed(2)} m/s` : '—'],
       ['峰值速度', seconds ? `${Math.max(...ms.map((m) => m.peak)).toFixed(1)} m/s` : '—']);
     const back = ms.flatMap((m) => m.returns);
@@ -52,7 +50,7 @@ function renderInsights() {
   let html = `<div class="numbers">${stats.map(([label, value]) =>
     `<div><small>${label}</small><strong>${value}</strong></div>`).join('')}</div>`;
   if (observed(ms)) {
-    if (seconds < 0.8 * duration * (all ? reportData.players : 1))
+    if (seconds < 0.8 * duration * reportData.players)
       html += '<p>部分时段未识别到球员，跑动距离可能偏低。</p>';
     html += `<div class="maps">${metricGrid(ms, 'bins', '站位分布', '秒')}${metricGrid(ms, 'hits', '击球时站位', '次')}</div>`;
     if (events.length) {

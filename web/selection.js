@@ -331,7 +331,11 @@ function clearOutsideLanding(r, fps) {
   const TEMPLATE = `
     <div class="sel-head taskHead">
       <div class="taskCopy">
-        <h1>选择要保留的回合</h1><button class="sel-summary" data-ref="summary" data-act="selected" title="仅查看已选回合"></button>
+        <span class="eyebrow">STEP 02 · 片段选择</span>
+        <div class="taskTitleRow">
+          <h1>选择要保留的回合</h1>
+          <button type="button" class="sel-summary" data-ref="summary" data-act="selected" title="仅查看已选回合"></button>
+        </div>
         <p data-ref="direction"></p>
       </div>
       <div class="taskButtons">
@@ -342,33 +346,38 @@ function clearOutsideLanding(r, fps) {
       </div>
     </div>
     <div class="sel-exportbar" data-ref="exportBar" hidden>
+      <span class="sel-export-title">导出设置</span>
       <span data-ref="exportText"></span>
       <label class="sel-denoise-opt"><input type="checkbox" data-ref="exportDenoise" /> 音频降噪</label>
       <div class="sel-space"></div>
-      <button type="button" class="sel-btn lime" data-act="exportGo">确认导出</button>
       <button type="button" class="sel-btn" data-act="exportCancel">取消</button>
+      <button type="button" class="sel-btn lime" data-act="exportGo">确认导出</button>
     </div>
     <div class="sel-body">
       <div class="sel-player">
-        <div class="sel-sortrow"><h2>片段预览</h2><div class="sel-space"></div><small data-ref="media"></small></div>
+        <div class="sel-sortrow sel-section-head"><span class="eyebrow">预览</span><h2>片段回放</h2><div class="sel-space"></div><small data-ref="media"></small></div>
         <div class="sel-stage">
           <video class="sel-video" data-ref="video" playsinline preload="metadata"></video>
           <span class="sel-stage-badge" data-ref="badge"></span>
         </div>
         <div class="sel-transport">
-          <button type="button" class="sel-btn" data-act="prev" title="上一回合 ↑">❮</button>
-          <button type="button" class="sel-btn" data-act="play" title="播放 / 暂停 空格">▶</button>
-          <button type="button" class="sel-btn" data-act="next" title="下一回合 ↓">❯</button>
-          <span class="sel-time" data-ref="time">00:00.00 / 00:00.00</span>
+          <div class="sel-group">
+            <button type="button" class="sel-btn sel-btn-icon" data-act="prev" title="上一回合 ↑" aria-label="上一回合">❮</button>
+            <button type="button" class="sel-btn sel-play" data-act="play" title="播放 / 暂停 空格" aria-label="播放或暂停">▶</button>
+            <button type="button" class="sel-btn sel-btn-icon" data-act="next" title="下一回合 ↓" aria-label="下一回合">❯</button>
+            <span class="sel-time" data-ref="time">00:00.00 / 00:00.00</span>
+          </div>
           <div class="sel-space"></div>
-          <button class="sel-btn" data-act="slow" aria-pressed="false">慢放</button>
-          <button class="sel-btn" data-act="denoise" aria-pressed="false" title="播放降噪后的声音，关闭则播放原声">降噪</button>
-          <button class="sel-btn" data-act="fullscreen">全屏</button>
-          <button type="button" class="sel-btn" data-act="loop" title="回合循环 r">循环</button>
-          <button type="button" class="sel-btn sel-jump" data-act="list">选回合 ↓</button>
-          <button type="button" class="sel-btn" data-act="preview" title="按顺序连续播放已选回合">连播已选</button>
+          <div class="sel-group sel-options">
+            <button type="button" class="sel-btn sel-toggle" data-act="slow" aria-pressed="false">慢放</button>
+            <button type="button" class="sel-btn sel-toggle" data-act="denoise" aria-pressed="false" title="播放降噪后的声音，关闭则播放原声">降噪</button>
+            <button type="button" class="sel-btn sel-toggle" data-act="loop" title="回合循环 r">循环</button>
+            <button type="button" class="sel-btn sel-btn-icon" data-act="fullscreen" title="全屏预览" aria-label="全屏预览">⛶</button>
+            <button type="button" class="sel-btn sel-jump" data-act="list">选回合 ↓</button>
+            <button type="button" class="sel-btn sel-toggle" data-act="preview" title="按顺序连续播放已选回合">连播已选</button>
+          </div>
         </div>
-        <div class="sel-sortrow sel-trim-head"><h2>调整起止</h2><small>拖动两端调整时长，中间平移；覆盖未选片段会自动裁剪</small><div class="sel-space"></div>
+        <div class="sel-sortrow sel-trim-head"><div><span class="eyebrow">精调</span><h2>调整起止</h2></div><small>拖动两端调整时长，中间平移；覆盖未选片段会自动裁剪</small><div class="sel-space"></div>
         </div>
         <div class="sel-tl">
           <div class="sel-track" data-ref="track">
@@ -382,27 +391,28 @@ function clearOutsideLanding(r, fps) {
             <div class="sel-playhead" data-ref="playhead"></div>
           </div>
           <div class="sel-tlmeta">
-            <div class="sel-boundary">起点
-              <button data-nudge="start-" title="起点提前 0.1 秒">−</button><output data-ref="start"></output><button data-nudge="start+" title="起点延后 0.1 秒">＋</button>
+            <div class="sel-boundary"><span>起点</span>
+              <button type="button" data-nudge="start-" title="起点提前 0.1 秒">−</button><output data-ref="start"></output><button type="button" data-nudge="start+" title="起点延后 0.1 秒">＋</button>
             </div>
-            <div class="sel-boundary">终点
-              <button data-nudge="end-" title="终点提前 0.1 秒">−</button><output data-ref="end"></output><button data-nudge="end+" title="终点延后 0.1 秒">＋</button>
+            <div class="sel-boundary"><span>终点</span>
+              <button type="button" data-nudge="end-" title="终点提前 0.1 秒">−</button><output data-ref="end"></output><button type="button" data-nudge="end+" title="终点延后 0.1 秒">＋</button>
             </div>
-            <span data-ref="curInfo"></span>
+            <span class="sel-cur-info" data-ref="curInfo"></span>
           </div>
         </div>
         <div class="sel-editgroup">
             <button type="button" class="sel-btn" data-act="split">在此拆分</button>
             <button type="button" class="sel-btn" data-act="merge" title="合并时间上相邻的下一段">合并下段</button>
             <button type="button" class="sel-btn" data-act="add" title="在回合间隙手动新增">新增回合</button>
-            <button type="button" class="sel-btn" data-act="undo" title="撤销 Ctrl+Z">撤销</button>
+            <button type="button" class="sel-btn" data-act="undo" title="撤销 Ctrl+Z">↶ 撤销</button>
           </div>
       </div>
       <div class="sel-side">
         <div class="sel-filters">
           <div class="sel-sortrow">
-            <h2>回合列表</h2><small data-ref="visibleCount"></small><div class="sel-space"></div>
-            <button class="sel-btn" data-act="resetFilters" title="找回不足 15 秒的回合">查看全部回合</button>
+            <div><span class="eyebrow">回合</span><h2>回合列表</h2></div>
+            <small data-ref="visibleCount"></small><div class="sel-space"></div>
+            <button type="button" class="sel-btn" data-act="resetFilters" title="找回不足 15 秒的回合">查看全部回合</button>
           </div>
           <div class="sel-chips" data-ref="durChips"></div>
         </div>
@@ -883,6 +893,7 @@ function clearOutsideLanding(r, fps) {
       const paused = v.paused;
       refs.act.play.textContent = paused ? '▶' : 'Ⅱ';
       refs.act.play.title = paused ? '播放（空格）' : '暂停（空格）';
+      refs.act.play.setAttribute('aria-label', paused ? '播放' : '暂停');
     }
     if (refs.act.loop) {
       refs.act.loop.classList.toggle('sel-on', state.loop);

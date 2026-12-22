@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#0a1119" />
     <title>ShuttleVision · 比赛复盘</title>
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/insights.css" />
@@ -10,197 +11,299 @@
     <link rel="icon" href="data:," />
   </head>
   <body>
-    <header>
-      <div class="wrap flex">
-        <svg
-          width="35"
-          height="35"
-          viewBox="0 0 40 40"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="3.2"
-          stroke-linecap="round"
-        >
-          <path d="M13 24 10 7 35 14 19 30M15 22 19 10M19 24 27 13M10 24l7 7-2 2a5 5 0 0 1-7-7Z" /></svg
-        ><strong>Shuttle<span>Vision</span></strong
-        ><b class="tag">比赛复盘</b>
-        <div class="space"></div>
-        <small id="libraryLabel">本地项目</small
-        ><select id="library" aria-label="本地比赛记录"></select
-        ><button type="button" id="importVideo" class="lime">＋ 导入视频</button
-        ><input id="file" type="file" hidden accept="video/mp4,.mp4" />
+    <header class="appHeader">
+      <div class="wrap headerBar">
+        <div class="brand">
+          <span class="brandMark" aria-hidden="true">
+            <svg
+              width="28"
+              height="28"
+              viewBox="0 0 40 40"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="3.2"
+              stroke-linecap="round"
+            >
+              <path d="M13 24 10 7 35 14 19 30M15 22 19 10M19 24 27 13M10 24l7 7-2 2a5 5 0 0 1-7-7Z" />
+            </svg>
+          </span>
+          <div class="brandText">
+            <strong>Shuttle<span>Vision</span></strong>
+            <small>羽毛球训练复盘</small>
+          </div>
+          <b class="tag">比赛复盘</b>
+        </div>
+        <div class="headerActions">
+          <label id="libraryLabel" class="projectPicker" for="library">
+            <span>本地项目</span>
+            <select id="library" aria-label="本地比赛记录"></select>
+          </label>
+          <button type="button" id="importVideo" class="lime importBtn">＋ 导入视频</button>
+          <input id="file" type="file" hidden accept="video/mp4,.mp4" />
+        </div>
       </div>
     </header>
     <main class="wrap" hidden>
       <nav id="steps" aria-label="分析步骤">
-        <button data-step="1" title="导入新视频并识别回合">导入识别<small></small></button>
-        <button data-step="2">回合筛选<small></small></button>
-        <button data-step="3">球路分析<small></small></button>
-        <button data-step="4">运动员分析<small></small></button>
-        <button data-step="5">综合复盘<small></small></button>
+        <button type="button" data-step="1" title="导入新视频并识别回合"><span class="stepLabel">导入识别</span><small></small></button>
+        <button type="button" data-step="2"><span class="stepLabel">回合筛选</span><small></small></button>
+        <button type="button" data-step="3"><span class="stepLabel">球路分析</span><small></small></button>
+        <button type="button" data-step="4"><span class="stepLabel">运动员分析</span><small></small></button>
+        <button type="button" data-step="5"><span class="stepLabel">综合复盘</span><small></small></button>
       </nav>
       <section id="selection" hidden></section>
       <div id="workspace" hidden>
-      <div id="flowActions" class="taskHead">
-        <div class="taskCopy">
-          <h1 id="stepTitle"></h1><span id="selectedCount"></span>
-          <p id="stepTip" aria-live="polite"></p>
-        </div>
-        <div class="taskButtons">
-          <label id="disciplineLabel">比赛类型<select id="discipline"><option value="single">单打</option><option value="double">双打</option></select></label>
-          <button id="enhance">开始球路分析</button>
-          <button id="runPose">开始姿态分析</button>
-          <button id="identity">确认球员身份</button>
-          <button id="nextStep"></button>
-          <button id="reportLink">查看报告 ↓</button>
-          <button class="lime" id="export">导出复盘视频</button>
-        </div>
-      </div>
-      <div class="grid">
-        <section class="maincard">
-          <div class="viewerHead flex">
-            <h2>实拍回放</h2><span id="currentClip"></span><div class="space"></div>
-            <button id="undoPoint" hidden>撤销上一点</button>
-            <button id="serviceMark" hidden>看不到底线？改用前发球线</button>
-            <button id="cancelMark" hidden>取消标注</button>
-            <button id="masterView" hidden aria-pressed="false" title="原片回看需要浏览器支持原片编码">查看原片</button>
-            <button id="tail" class="on" aria-pressed="true" title="切换实拍和 3D 球路拖尾 · T">球路拖尾</button>
-            <button id="speedTag" class="on" aria-pressed="true" title="显示击球初速 · V">击球初速</button>
-            <button id="full" title="全屏回放">全屏</button>
-          </div>
-          <div id="stage">
-            <video id="v" playsinline preload="auto"></video>
-            <canvas id="overlay"></canvas>
-            <span id="heatKey" hidden>
-              <span id="heatLabel"></span>　<span id="heatPeak"></span><span id="heatTime"></span>
-            </span>
-            <span id="badge"></span><span id="hint" hidden></span>
-          </div>
-          <div class="controls">
-            <div class="bar">
-              <div id="bands"></div>
-              <input
-                type="range"
-                min="0"
-                max="60"
-                value="0"
-                step="any"
-                id="seek"
-                aria-label="比赛时间轴"
-              />
+        <div id="flowActions" class="taskHead">
+          <div class="taskCopy">
+            <span id="stepKicker" class="eyebrow"></span>
+            <div class="taskTitleRow">
+              <h1 id="stepTitle"></h1>
+              <span id="selectedCount" class="metaPill"></span>
             </div>
-            <div class="flex">
-              <button id="prev" title="上一回合 ↑">❮</button
-              ><button id="play" title="空格 播放或暂停">▶</button
-              ><button id="next" title="下一回合 ↓">❯</button><output id="time"></output>
+            <p id="stepTip" aria-live="polite"></p>
+          </div>
+          <div class="taskButtons">
+            <label id="disciplineLabel" class="fieldInline">比赛类型<select id="discipline"><option value="single">单打</option><option value="double">双打</option></select></label>
+            <button type="button" id="enhance">开始球路分析</button>
+            <button type="button" id="runPose">开始姿态分析</button>
+            <button type="button" id="identity">确认球员身份</button>
+            <button type="button" id="nextStep"></button>
+            <button type="button" id="reportLink">查看报告 ↓</button>
+            <button type="button" class="lime" id="export">导出复盘视频</button>
+          </div>
+        </div>
+        <div class="grid">
+          <section class="maincard">
+            <div class="viewerHead flex">
+              <div class="viewerTitle">
+                <h2>实拍回放</h2>
+                <span id="currentClip"></span>
+              </div>
               <div class="space"></div>
-              <button id="speed" aria-pressed="false" title="切换正常速度与 0.5 倍慢放">慢放</button>
-              <button id="audioDenoise" aria-pressed="false" title="播放降噪后的声音，关闭则播放原声">降噪</button>
-              <button id="loop" aria-pressed="false">循环本回合</button>
+              <div class="viewerTools">
+                <button type="button" id="undoPoint" hidden>撤销上一点</button>
+                <button type="button" id="serviceMark" hidden>看不到底线？改用前发球线</button>
+                <button type="button" id="cancelMark" hidden>取消标注</button>
+                <button type="button" id="masterView" class="toolToggle" hidden aria-pressed="false" title="原片回看需要浏览器支持原片编码">查看原片</button>
+                <button type="button" id="tail" class="toolToggle on" aria-pressed="true" title="切换实拍和 3D 球路拖尾 · T">球路拖尾</button>
+                <button type="button" id="speedTag" class="toolToggle on" aria-pressed="true" title="显示击球初速 · V">击球初速</button>
+                <div id="athletes" class="viewerAthletes">
+                  <div class="toggleGroup">
+                    <button type="button" id="bones" class="toolToggle on" aria-pressed="true">人体骨架</button>
+                    <button type="button" id="heatToggle" class="toolToggle" aria-pressed="false" title="本回合截至当前帧的移动轨迹">移动轨迹</button>
+                    <button type="button" id="movementHeat" class="toolToggle" aria-pressed="false" title="在实拍画面叠加本回合人物移动轨迹热力图">移动热力图</button>
+                  </div>
+                </div>
+                <button type="button" id="full" class="toolToggle" title="全屏回放">全屏</button>
+              </div>
             </div>
+            <div id="stage">
+              <video id="v" playsinline preload="auto"></video>
+              <canvas id="overlay"></canvas>
+              <span id="heatKey" hidden>
+                <span id="heatLabel"></span>　<span id="heatPeak"></span><span id="heatTime"></span>
+              </span>
+              <span id="badge"></span><span id="hint" hidden></span>
+            </div>
+            <div class="controls">
+              <div class="bar">
+                <div id="bands"></div>
+                <input
+                  type="range"
+                  min="0"
+                  max="60"
+                  value="0"
+                  step="any"
+                  id="seek"
+                  aria-label="比赛时间轴"
+                />
+              </div>
+              <div class="transportRow">
+                <div class="transportGroup">
+                  <button type="button" id="prev" class="iconButton" title="上一回合 ↑" aria-label="上一回合">❮</button>
+                  <button type="button" id="play" class="playButton" title="空格 播放或暂停" aria-label="播放或暂停">▶</button>
+                  <button type="button" id="next" class="iconButton" title="下一回合 ↓" aria-label="下一回合">❯</button>
+                  <output id="time"></output>
+                </div>
+                <div class="space"></div>
+                <div class="transportGroup playbackOptions">
+                  <button type="button" id="speed" class="toolToggle" aria-pressed="false" title="切换正常速度与 0.5 倍慢放">慢放</button>
+                  <button type="button" id="audioDenoise" class="toolToggle" aria-pressed="false" title="播放降噪后的声音，关闭则播放原声">降噪</button>
+                  <button type="button" id="loop" class="toolToggle" aria-pressed="false">循环本回合</button>
+                </div>
+              </div>
+              <div class="shortcutBar" aria-hidden="true">
+                <span><kbd>空格</kbd>播放 / 暂停</span>
+                <span><kbd>↑</kbd><kbd>↓</kbd>切换回合</span>
+                <span><kbd>A</kbd><kbd>D</kbd>跳转击球</span>
+                <span><kbd>T</kbd>球路拖尾</span>
+                <span><kbd>V</kbd>初速标签</span>
+              </div>
+            </div>
+          </section>
+          <div class="side">
+            <section class="actionPanel" id="courtPanel">
+              <div class="panelHead flex" id="courtActions">
+                <div class="panelTitle">
+                  <span class="eyebrow">当前任务</span>
+                  <h2>球场设置</h2>
+                </div>
+                <span id="courtState" class="statusPill"></span>
+                <div class="space"></div>
+                <button type="button" id="calibrate">标定球场</button>
+              </div>
+              <p id="courtTip" class="panelTip"></p>
+              <div id="tracking" class="toolRow">
+                <span id="analysisState"></span>
+                <div class="space"></div>
+                <button type="button" id="retryBall">重算本回合</button>
+                <button type="button" id="retryPose">重算本回合</button>
+              </div>
+            </section>
+            <section class="scene">
+              <div class="flex cap">
+                <div class="panelTitle inline">
+                  <h2>3D 球场</h2>
+                  <small>单目估算</small>
+                </div>
+                <div class="space"></div>
+                <button type="button" id="courtHeat" class="toolToggle" aria-pressed="false" title="在 3D 球场叠加本回合人物移动轨迹热力">移动热力</button>
+                <button type="button" id="resetView" class="toolToggle" title="恢复初始角度和缩放">重置视角</button>
+              </div>
+              <canvas id="court"></canvas>
+              <div class="flex sub">
+                <span id="caption"></span>
+              </div>
+            </section>
+            <section class="review">
+              <div class="flex">
+                <div class="panelTitle inline">
+                  <span class="eyebrow">标注</span>
+                  <h2 id="label">回合判读</h2>
+                </div>
+                <div class="space"></div>
+                <div class="reviewTools">
+                  <button type="button" id="hitPrev" title="上一个疑似击球点 A">‹ 上一拍</button>
+                  <button type="button" id="hitNext" title="下一个疑似击球点 D">下一拍 ›</button>
+                  <button type="button" id="end">定位末拍</button>
+                </div>
+              </div>
+              <div class="flex options">
+                <button type="button" id="setLand">标记落点</button>
+                <button type="button" id="clearLand">清除落点</button>
+                <button type="button" id="restore">撤销标注</button>
+              </div>
+            </section>
+          </div>
+        </div>
+        <section class="list">
+          <div class="flex cap">
+            <div class="panelTitle inline">
+              <span class="eyebrow">当前片段</span>
+              <h2>已选回合</h2>
+            </div>
+            <span id="count" class="metaPill"></span>
+          </div>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>回合</th><th>时长</th><th id="col3"></th><th id="col4"></th></tr></thead>
+              <tbody id="rows"></tbody>
+            </table>
           </div>
         </section>
-        <div class="side">
-          <section class="actionPanel" id="courtPanel">
-            <div class="flex" id="courtActions"><h2>球场设置</h2><span id="courtState"></span><div class="space"></div>
-              <button id="calibrate">标定球场</button>
+        <section id="lab" hidden>
+          <div class="cap flex">
+            <div class="panelTitle">
+              <span class="eyebrow">分析结果</span>
+              <h2 tabindex="-1" id="reportTitle">个人训练报告</h2>
             </div>
-            <p id="courtTip"></p>
-            <div id="tracking" class="toolRow">
-              <span id="analysisState"></span><div class="space"></div>
-              <button id="retryBall">重算本回合</button>
-              <button id="retryPose">重算本回合</button>
-            </div>
-          </section>
-          <section class="scene">
-            <div class="flex cap">
-              <h2>3D 球场</h2>
-              <small>单目估算</small>
-              <div class="space"></div>
-              <button id="courtHeat" aria-pressed="false" title="在 3D 球场叠加本回合人物移动轨迹热力">移动热力</button>
-              <button id="resetView" title="恢复初始角度和缩放">重置视角</button>
-            </div>
-            <canvas id="court"></canvas>
-            <div class="flex sub">
-              <span id="caption"></span>
-            </div>
-          </section>
-          <section class="review">
-            <div class="flex">
-              <h2 id="label">回合判读</h2>
-              <div class="space"></div>
-              <button id="hitPrev" title="上一个疑似击球点 A">‹ 上一拍</button
-              ><button id="hitNext" title="下一个疑似击球点 D">下一拍 ›</button
-              ><button id="end">定位末拍</button>
-            </div>
-            <div class="flex options">
-              <button id="setLand">标记落点</button><button id="clearLand">清除落点</button
-              ><button id="restore">撤销标注</button>
-            </div>
-          </section>
+            <div class="space"></div>
+            <button type="button" id="print">导出复盘报告 · PDF</button>
+          </div>
+          <h3 id="reportName"></h3>
+          <div id="insightBody"></div>
+          <div id="zones"></div>
+        </section>
+        <div class="bottom">
+          <span id="replayInfo" class="replayMeta"></span>
+          <span class="disclaimer">单目视频分析为估算结果，不作为测速或判线依据。</span>
         </div>
-      </div>
-      <section id="athletes">
-        <div class="flex cap">
-          <label>分析对象 <select id="heatPlayer"></select></label>
-          <button id="bones" aria-pressed="true" class="on">人体骨架</button>
-          <button id="heatToggle" aria-pressed="false" title="本回合截至当前帧的移动轨迹">移动轨迹</button>
-          <button id="movementHeat" aria-pressed="false" title="在实拍画面叠加本回合人物移动轨迹热力图">移动热力图</button>
-        </div>
-      </section>
-      <section class="list">
-        <div class="flex cap"><h2>已选回合</h2><small id="count"></small></div>
-        <div class="scroll">
-          <table>
-            <thead><tr><th>回合</th><th>时长</th><th id="col3"></th><th id="col4"></th></tr></thead>
-            <tbody id="rows"></tbody>
-          </table>
-        </div>
-      </section>
-      <section id="lab" hidden>
-        <div class="cap flex">
-          <h2 tabindex="-1" id="reportTitle">个人训练报告</h2>
-          <div class="space"></div>
-          <button id="print">导出复盘报告 · PDF</button>
-        </div>
-        <h3 id="reportName"></h3>
-        <div id="insightBody"></div>
-        <div id="zones"></div>
-      </section>
-      <div class="bottom"><span id="replayInfo"></span>单目视频分析为估算结果，不作为测速或判线依据。</div>
       </div>
     </main>
     <div id="empty" hidden>
-      <span class="introMark" aria-hidden="true">01</span>
-      <h1>导入比赛，自动识别回合</h1>
-      <p>先筛出值得回看的片段，再选择是否分析球路和跑位。</p>
-      <button id="choose" class="lime">选择本地 MP4 →</button>
-      <small>建议固定机位拍摄，单个文件不超过 20 GiB。视频仅在本机处理。</small>
-    </div>
-    <dialog id="importDialog">
-      <h2>导入视频</h2>
-      <p>引用原路径只读取原视频生成代理预览，不复制、不修改原视频；原文件移动或删除后将无法回看原片和导出。</p>
-      <label class="importField" for="importPath">原视频完整路径</label>
-      <input id="importPath" type="text" placeholder="例如 D:\Videos\match.mp4" autocomplete="off" spellcheck="false" />
-      <div class="flex importActions">
-        <button type="button" id="importChooseFile">选择本地文件…</button>
-        <div class="space"></div>
-        <button type="button" id="importCancel">取消</button>
-        <button type="button" id="importPathGo" class="lime">引用路径导入</button>
+      <div class="emptyCard">
+        <span class="introMark" aria-hidden="true">SV</span>
+        <span class="eyebrow">本机离线处理 · 视频不会上传</span>
+        <h1>导入比赛，自动识别回合</h1>
+        <p>先筛出值得回看的片段，再选择是否分析球路和跑位。</p>
+        <div class="featureRow" aria-hidden="true">
+          <span>代理预览</span>
+          <span>回合切分</span>
+          <span>球路追踪</span>
+          <span>跑位复盘</span>
+        </div>
+        <button type="button" id="choose" class="lime">导入本地 MP4 →</button>
+        <small>支持引用原路径或上传文件 · 固定机位拍摄 · 单个文件不超过 20 GiB</small>
       </div>
-      <small>选择文件上传仍会在项目内保留原片副本，兼容浏览器无法提供本地路径的情况。</small>
+    </div>
+    <dialog id="importDialog" class="modal importModal">
+      <div class="modalHead">
+        <div>
+          <span class="eyebrow">导入新比赛</span>
+          <h2>添加本地视频</h2>
+        </div>
+        <button type="button" id="importCancel" class="iconButton closeButton" aria-label="关闭导入窗口">✕</button>
+      </div>
+      <p class="modalLead">两种方式都会在本机生成代理视频并识别回合，视频不会上传到云端。</p>
+      <div class="importOption importOptionPrimary">
+        <div class="optionHead">
+          <div>
+            <b>引用原视频路径</b>
+            <small>不复制原片、不修改原文件，直接读取导入位置</small>
+          </div>
+          <span class="optionBadge">推荐</span>
+        </div>
+        <label class="importField" for="importPath">原视频完整路径</label>
+        <input id="importPath" type="text" placeholder="例如 D:\Videos\match.mp4" autocomplete="off" spellcheck="false" />
+        <div class="flex importActions">
+          <button type="button" id="importPathGo" class="lime">引用路径导入</button>
+          <small>原文件移动或删除后将无法回看原片和导出</small>
+        </div>
+      </div>
+      <div class="importDivider"><span>或者</span></div>
+      <div class="importOption">
+        <div class="optionHead">
+          <div>
+            <b>上传本地文件</b>
+            <small>浏览器无法提供完整路径时使用</small>
+          </div>
+        </div>
+        <div class="flex importActions">
+          <button type="button" id="importChooseFile">选择本地文件…</button>
+          <small>上传会在项目目录内保留原片副本</small>
+        </div>
+      </div>
     </dialog>
-    <dialog id="busy">
+    <dialog id="busy" class="modal busyModal">
+      <div class="busyHead">
+        <span class="spinner" aria-hidden="true"></span>
+        <span class="eyebrow">本地处理中</span>
+      </div>
       <h2 id="progressText" aria-live="polite"></h2>
       <progress max="100"></progress>
       <p>本地处理，请勿关闭启动窗口。</p>
     </dialog>
-    <dialog id="form">
+    <dialog id="form" class="modal formModal">
       <form method="dialog">
-        <h2 id="formTitle"></h2>
+        <div class="modalHead">
+          <div>
+            <span class="eyebrow">设置</span>
+            <h2 id="formTitle"></h2>
+          </div>
+        </div>
         <div id="fields"></div>
-        <div class="flex">
-          <button value="cancel">取消</button>
+        <div class="flex formActions">
+          <button value="cancel" class="ghost">取消</button>
           <div class="space"></div>
           <button class="lime" id="applyForm" value="apply">保存</button>
         </div>

@@ -56,10 +56,6 @@ function initFootHeat() {
       }
     };
   }
-  $('heatPlayer').onchange = () => {
-    dirty = true;
-    if (step() === 5) renderInsights();
-  };
   overlay.addEventListener('pointermove', (e) => {
     if (!footHeat || $('heatKey').hidden || !video.paused) return;
     const d = window.devicePixelRatio || 1;
@@ -75,20 +71,11 @@ function initFootHeat() {
 
 function syncFootHeat() {
   footHeat = null;
-  const player = $('heatPlayer'),
-    previous = player.value;
   const unavailable = !pose || !data.floor || !tracks.length;
   for (const id of ['heatToggle', 'courtHeat', 'movementHeat']) {
     const el = $(id);
     if (el) el.hidden = unavailable;
   }
-  if (unavailable) return;
-  player.replaceChildren(
-    ...tracks.map((_, i) => new Option(`${playerLabel(i)}${data.workflow.focus === i ? ' · 我' : ''}`, i)),
-    new Option('全部球员', 'all'),
-  );
-  player.value = previous && (previous === 'all' || +previous < tracks.length)
-    ? previous : String(data.workflow.focus ?? 'all');
 }
 
 // Cache each player's line in the reference view. Rebuild on rewind or filter changes.
@@ -253,7 +240,7 @@ function drawFootLines(c, state) {
 
 function updateFootReadout(player, state) {
   $('heatTime').textContent = '';
-  $('heatLabel').textContent = `${player === 'all' ? '全部' : playerLabel(+player)} · 本回合`;
+  $('heatLabel').textContent = '全部球员 · 本回合';
   $('heatPeak').textContent = state.peak ? `最长停留 ${(state.peak / fps()).toFixed(2)} 秒` : '暂无站位';
 }
 

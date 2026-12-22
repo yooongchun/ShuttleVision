@@ -87,7 +87,7 @@ function scene(frame, r) {
   }
   line(rect(-3.05, -6.7, 3.05, 6.7), '#cceee5', 1.3, '#146558');
   if (pose && data.floor && !mode && active('movementHeat')) {
-    const player = $('heatPlayer').value;
+    const player = 'all';
     if (!footHeat || footHeat.frame !== frame || footHeat.scope !== r || footHeat.player !== player)
       footHeat = updateFootHeat(footHeat, frame, r, player);
     drawFootHeatMap3D(c, footHeat, p);

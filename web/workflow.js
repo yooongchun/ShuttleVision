@@ -26,13 +26,18 @@ function flowControls() {
   const status = ['', '＋ 新视频', wf.confirmed ? `已确认 ${count} 段` : '待确认',
     balls ? `精细 ${balls}/${count}` : fast ? `快速 ${fast}/${count}` : '可选',
     people ? `已分析 ${people}/${count}` : '可选', '回看与导出'];
+  const complete = [false, false, wf.confirmed, count > 0 && (canEnhance ? balls : fast) === count, count > 0 && !!pose && people === count, false];
   for (const button of $('steps').children) {
     const n = +button.dataset.step;
     if (n === s) button.setAttribute('aria-current', 'step');
     else button.removeAttribute('aria-current');
     button.disabled = n > 2 && !wf.confirmed;
+    button.dataset.complete = String(complete[n] && n !== s);
     button.querySelector('small').textContent = button.disabled ? '确认回合后开放' : status[n];
   }
+  const kickers = ['', '', 'STEP 02 · 片段选择', 'STEP 03 · 球路分析', 'STEP 04 · 运动员分析', 'STEP 05 · 综合复盘'];
+  $('stepKicker').textContent = kickers[s] || '';
+  if ($('stepKicker')) $('stepKicker').hidden = s < 3;
   if ($('library').selectedOptions[0]) $('library').selectedOptions[0].textContent = `${data.name} · ${stepNames[s]}`;
   $('selection').hidden = s !== 2;
   $('workspace').hidden = s < 3;
@@ -54,8 +59,8 @@ function flowControls() {
   $('runPose').hidden = !poseStep || !calibrated || !canPose || poseReady;
   $('nextStep').hidden = final;
   $('selectedCount').textContent = `已选 ${count} 段 · ${clock(chosen.reduce((a, r) => a + r.end - r.start, 0))}`;
-  $('courtState').textContent = calibrated ? '已标定' : poseStep ? '姿态分析必需' : '可选';
-  $('courtState').className = calibrated ? 'done' : 'todo';
+  $('courtState').textContent = calibrated ? '✓ 已标定' : poseStep ? '需要标定' : '可选';
+  $('courtState').className = 'statusPill ' + (calibrated ? 'done' : 'todo');
   $('courtTip').textContent = calibrated ? '标定适用于当前机位。重新标定后需重新分析姿态。' :
     '暂停在场线清晰的一帧，按远左、远右、近右、近左依次点选四角。';
   $('analysisState').textContent = ballStep ? `球路 · 已分析 ${canEnhance ? balls : fast}/${count}` : `姿态 · 已分析 ${people}/${count}`;
@@ -69,7 +74,7 @@ function flowControls() {
   } else if (poseStep) {
     $('stepTitle').textContent = poseReady ? '核对球员与跑位' : '识别运动员姿态';
     $('stepTip').textContent = !canPose && !pose ? '未安装姿态模型，可先跳过此步。' :
-      !calibrated ? '先标定球场，再分析姿态。' : poseReady ? '暂停后点击人物标记自己，开启移动轨迹查看本回合跑位。' :
+      !calibrated ? '先标定球场，再分析姿态。' : poseReady ? '暂停后点击人物可修改对应编号与姓名，开启移动轨迹查看本回合跑位。' :
       `按${data.doubles ? '双打' : '单打'}分析已选回合。更改人数请返回球路分析。`;
     $('nextStep').textContent = poseReady ? '下一步：综合复盘 →' : '跳过，去综合复盘 →';
     primary = poseReady || !canPose ? 'nextStep' : calibrated ? 'runPose' : 'calibrate';
@@ -150,31 +155,26 @@ function inferSelection(kind, single = false) {
     notify('已保存分析结果');
   });
 }
-function editIdentities(person = null) {
+function editIdentities(focusSlot = null) {
   video.pause();
   const wf = data.workflow, n = data.doubles ? 4 : 2;
   let order = [...(current().identity || Array.from({ length: n }, (_, i) => i))];
   $('applyForm').textContent = '保存球员身份';
   $('formTitle').textContent = `球员身份 · 回合 #${originalNumber(current())}`;
-  $('fields').innerHTML = `<p>按当前画面的近场 A / 远场 B 填写姓名。若编号追踪有误，交换位置即可保留同一人的累计数据。</p>
+  $('fields').innerHTML = `<p>按当前画面的近场 A / 远场 B 填写姓名。若编号追踪有误，交换位置即可保留同一人的累计数据。所有球员会一起纳入分析与统计。</p>
     <div id="assignments"></div><div class="flex"><button type="button" id="swapEnds">双方换边</button>
     ${data.doubles ? '<button type="button" id="swapNear">互换 A1/A2</button><button type="button" id="swapFar">互换 B1/B2</button>' : ''}</div>
     <label>应用到后续回合<input type="checkbox" id="applyNext"></label>`;
   const inputs = order.map(() => document.createElement('input'));
-  const focus = order.map(() => document.createElement('input'));
   inputs.forEach((input, i) => {
     input.value = wf.names[i];
     input.maxLength = 16;
     input.placeholder = slotLabel(i);
-    focus[i].type = 'radio';
-    focus[i].name = 'focus';
-    focus[i].checked = (person ?? wf.focus) === i;
-    focus[i].setAttribute('aria-label', '标记为自己');
   });
   function renderOrder() {
     $('assignments').replaceChildren(...order.map((i, slot) => {
       const line = document.createElement('label');
-      line.append(slotLabel(slot), inputs[i], '我', focus[i]);
+      line.append(slotLabel(slot), inputs[i]);
       return line;
     }));
   }
@@ -191,19 +191,14 @@ function editIdentities(person = null) {
       busy('保存球员身份…');
       const names = [...wf.names];
       inputs.forEach((input, i) => names[i] = input.value.trim());
-      const me = focus.findIndex((input) => input.checked);
-      await configureFlow({ names, focus: me < 0 ? null : me, uid: current().uid, order, following: $('applyNext').checked });
+      await configureFlow({ names, focus: null, uid: current().uid, order, following: $('applyNext').checked });
       rawPose = await api(id + '/players');
       undo = [];
       showStep();
-      if (me >= 0) {
-        $('heatPlayer').value = String(me);
-        $('heatPlayer').onchange();
-      }
     });
   };
   $('form').showModal();
-  if (person !== null) inputs[person].focus();
+  if (focusSlot !== null) inputs[focusSlot].focus();
 }
 function initFlow() {
   for (const b of $('steps').children) b.onclick = () => {

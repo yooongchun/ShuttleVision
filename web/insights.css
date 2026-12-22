@@ -4,51 +4,153 @@
 #lab .flex {
   flex-wrap: wrap;
 }
-#insightBody, #reportName { padding: 0 18px; }
-#insightBody { padding-bottom: 16px; }
-#reportName { overflow-wrap: anywhere; }
-#lab .numbers,
-#lab .maps {
+#reportName {
+  margin: 16px 20px 0;
+  color: #b9cbdc;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+#insightBody {
+  padding: 14px 20px 18px;
+}
+#lab .numbers {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+#lab .numbers > div {
+  min-width: 0;
+  padding: 12px 13px;
+  background: linear-gradient(180deg, #152230, #101a25);
+  border: 1px solid #283b4e;
+  border-radius: 11px;
+  box-shadow: inset 0 1px #ffffff09;
+}
+#lab .numbers small {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 11px;
 }
 #lab .numbers strong {
   display: block;
-  font-size: 20px;
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+#lab .maps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+  margin: 4px 0 18px;
+}
+#lab .maps > div {
+  padding: 0 0 12px;
+  background: #0e1823;
+  border: 1px solid #27394b;
+  border-radius: 11px;
+  overflow: hidden;
+}
+#lab .maps h3 {
+  margin: 0;
+  padding: 10px 12px;
+  color: #d1deeb;
+  background: #14212e;
+  border-bottom: 1px solid #26384a;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0;
 }
 #lab .matrix {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 3px;
-  margin-top: 8px;
+  margin: 10px;
 }
 #lab .matrix button {
-  padding: 14px 0;
-  border-radius: 4px;
+  min-height: 40px;
+  padding: 8px 4px;
   color: var(--ink);
+  border: 1px solid #ffffff12;
+  border-radius: 6px;
+  font-size: 12px;
   font-weight: 600;
 }
 #lab .matrix button:disabled {
   opacity: 1;
+  color: #66798d;
+  background: #111c27 !important;
 }
 #lab .scroll {
   overflow: auto;
+  background: #0c1620;
+  border: 1px solid #26394b;
+  border-radius: 10px;
 }
 #lab .scroll table {
-  min-width: 590px;
+  min-width: 690px;
+}
+#lab .scroll th {
+  padding-top: 10px;
+  padding-bottom: 10px;
+  color: var(--muted-2);
+  background: #14212e;
+  font-size: 11px;
+}
+#lab .scroll td {
+  font-size: 12px;
+}
+#lab .scroll tbody tr:hover {
+  background: #172535;
+}
+#lab .scroll td button {
+  padding: 4px 8px;
+  color: var(--lime);
+  background: var(--lime-soft);
+  border: 1px solid #4e6b35;
+  border-radius: 6px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+}
+#lab .scroll td button:hover {
+  color: var(--lime-ink);
+  background: var(--lime);
 }
 #lab h3 {
-  font-size: 15px;
-  margin: 15px 0 8px;
+  margin: 18px 0 8px;
+  color: #d7e4f0;
+  font-size: 14px;
 }
 #lab p {
-  font-size: 13px;
+  margin: 6px 0 10px;
+  color: #a9bbce;
+  font-size: 12px;
+  line-height: 1.65;
 }
 #lab button:focus-visible {
   outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+@media (max-width: 700px) {
+  #reportName {
+    margin-inline: 14px;
+  }
+  #insightBody {
+    padding-inline: 14px;
+  }
+  #lab .numbers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #lab .numbers strong {
+    font-size: 18px;
+  }
+  #lab .maps {
+    grid-template-columns: 1fr;
+  }
 }
 @media print {
   header,
@@ -76,13 +178,30 @@
   #lab th {
     color: #333;
   }
+  #lab .numbers > div,
+  #lab .maps > div {
+    background: white !important;
+    border-color: #bbb;
+  }
   #lab tr {
     break-inside: avoid;
   }
-  #lab table { min-width: 0; white-space: normal; font-size: 10px; }
-  #lab td, #lab th, #lab button { padding: 4px; font-size: 10px; }
-  #lab h3 { break-after: avoid; }
-  #lab .matrix button, #zones button {
+  #lab table {
+    min-width: 0;
+    white-space: normal;
+    font-size: 10px;
+  }
+  #lab td,
+  #lab th,
+  #lab button {
+    padding: 4px;
+    font-size: 10px;
+  }
+  #lab h3 {
+    break-after: avoid;
+  }
+  #lab .matrix button,
+  #zones button {
     opacity: 1;
     border: 1px solid gray;
   }
