@@ -55,11 +55,13 @@ def load(d):
     return v.review(workflow.prepare(info, has_pose=(d / "players.json").is_file()))
 
 
-def load_pose(d, info):
+def raw_pose(d):
     file = d / "players.json"
-    if not file.is_file():
-        return None
-    return workflow.identify(info, json.loads(file.read_text(encoding="utf8")))
+    return json.loads(file.read_text(encoding="utf8")) if file.is_file() else None
+
+
+def load_pose(d, info):
+    return workflow.identify(info, raw_pose(d))
 
 
 def reconstruct_selected(info, corners):
@@ -272,13 +274,12 @@ def edit(d, patch):
     return a
 
 
-def _overlay_context(d, info, a, player):
-    pose_file = d / "players.json"
-    if not pose_file.is_file():
+def _overlay_context(d, info, a, player, raw=None):
+    pose = workflow.identify(info, raw) if raw is not None else load_pose(d, info)
+    if not pose:
         return (), (), ()
     from .core.analysis import analyse as summarise
 
-    pose = load_pose(d, info)
     report = summarise(a, pose)
     # report["players"] is 0 when the pose no longer matches the calibration.
     if not report["players"]:
@@ -302,7 +303,7 @@ def _overlay_context(d, info, a, player):
 
 def _encode_part(src, dest, info, start, end, *, overlay, quality,
                  launches=(), tracks=(), floors=(), index=0, denoise=False,
-                 audio_rate=None):
+                 audio_rate=None, windows=None, view=None):
     fps = info["fps"]
     first, stop = round(start * fps), round(end * fps)
     stop = max(first + 1, stop)
@@ -311,7 +312,7 @@ def _encode_part(src, dest, info, start, end, *, overlay, quality,
 
         encode(src, dest, info, launches, tracks, floors, quality["overlay"],
                first=first, stop=stop, index=index, denoise=denoise,
-               audio_rate=audio_rate)
+               audio_rate=audio_rate, windows=windows, view=view)
         return (stop - first) / fps
     args, filters = media.video_input(src, fps, first, stop)
     audio = media.audio_filters(info, first / fps, stop / fps, denoise=denoise)
@@ -340,9 +341,17 @@ def _concat_clips(d, manifest, target):
 
 
 def export(d, overlay=False, selected_only=False, layers=None, player="all",
-           denoise=None):
+           denoise=None, follow=None):
     info = load(d)
     a = workflow.active(info) if selected_only else info
+    raw = paths = None
+    if follow is not None:
+        from .engines.follow_camera import plan
+
+        if not overlay or not isinstance(follow, str):
+            raise ValueError("请在复盘视频中选择有效的跟拍视角")
+        raw = raw_pose(d)
+        paths = plan(a, raw, follow)
     if denoise is not None:
         a["audio_denoise"] = _read_flag(denoise)
     if player != "all" and player not in [str(i) for i in range(4 if a["doubles"] else 2)]:
@@ -357,7 +366,7 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all",
     target = d / ("highlight.mp4" if overlay else "rallies.mp4")
     try:
         launches, tracks, floors = (
-            _overlay_context(d, info, a, player) if overlay else ((), (), ())
+            _overlay_context(d, info, a, player, raw) if overlay else ((), (), ())
         )
         manifest = []
         for i, (start, end) in enumerate(workflow.clips(a, a["rallies"])):
@@ -366,6 +375,7 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all",
             duration = _encode_part(
                 src, name, a, start, end, overlay=overlay, quality=quality,
                 launches=launches, tracks=tracks, floors=floors, index=i,
+                windows=paths[i]["windows"] if paths else None, view=follow,
                 denoise=bool(a.get("audio_denoise")),
             )
             manifest.append(f"file {name.name}\nduration {duration:.9f}\n")
@@ -579,6 +589,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/js/collection.js",
                 "/js/court.js",
                 "/js/players.js",
+                "/js/follow.js",
                 "/js/footheat.js",
                 "/js/workflow.js",
                 "/js/selection.js",
@@ -739,7 +750,7 @@ class Handler(BaseHTTPRequestHandler):
                                       denoise=config.get("denoise"))
                 return self.send(True)
             m = re.fullmatch(
-                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|video-denoised\.mp4|source-denoised\.mp4|audio-denoise|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|insights|clips\.mp4)",
+                r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|video-denoised\.mp4|source-denoised\.mp4|audio-denoise|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|follow|insights|clips\.mp4)",
                 path,
             )
             if not m:
@@ -754,6 +765,11 @@ class Handler(BaseHTTPRequestHandler):
 
                     info = load(d)
                     return self.send(summarise(workflow.active(info), load_pose(d, info)))
+                if op == "follow":
+                    from .engines.follow_camera import plan
+
+                    view = parse_qs(urlsplit(self.path).query).get("view", [""])[0]
+                    return self.send(plan(workflow.active(load(d)), raw_pose(d), view))
                 if op == "players":
                     return self.send(load_pose(d, load(d)))
                 if op == "analysis":
@@ -847,7 +863,7 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1",
                            layers=config.get("layers"), player=config.get("player", "all"),
-                           denoise=config.get("denoise"))
+                           denoise=config.get("denoise"), follow=config.get("follow"))
                 return self.send(True)
             self.send_error(405)
         except (ConnectionError, BrokenPipeError):

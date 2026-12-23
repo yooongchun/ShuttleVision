@@ -364,13 +364,29 @@ def cards(pen, frame, start, tracks, launches, doubles, fps):
                 pen.text("km/h", (org[0] + vw + 5, y + 21), 0.42, (138, 233, 255), 1)
 
 
+def _crop(img, window, height, output):
+    # Resample the master and all overlays together, preserving subpixel pans.
+    x, y, w, h = window
+    sx, sy = img.shape[1] / 1280, img.shape[0] / height
+    dx, dy = w * sx / output[0], h * sy / output[1]
+    transform = np.array([[dx, 0, x * sx + (dx - 1) / 2], [0, dy, y * sy + (dy - 1) / 2]])
+    return cv.warpAffine(img, transform, output, flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP,
+                         borderMode=cv.BORDER_REPLICATE)
+
+
 def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
-           *, first=0, stop=None, index=None, denoise=False, audio_rate=None):
+           *, first=0, stop=None, index=None, denoise=False, audio_rate=None,
+           windows=None, view=None):
     """Render just one selected interval, keeping absolute frame indices."""
     w, h = media.size(info, src)
     w, h = w - w % 2, h - h % 2
     fps = info["fps"]
     stop = round(info["duration"] * fps) if stop is None else stop
+    output = (w, h)
+    if windows is not None:
+        from .follow_camera import output_size
+
+        output = output_size(output, view)
     original = media.Original(src, fps, w, h, round(info["duration"] * fps))
     points = {p[0]: p for p in info["points"]}
     layers = info.get("layers", ["ball", "retain", "cards"])
@@ -396,7 +412,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
         "-pix_fmt",
         "bgr24",
         "-s",
-        f"{w}x{h}",
+        f"{output[0]}x{output[1]}",
         "-r",
         v.frame_rate(fps),
         "-i",
@@ -474,6 +490,8 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
                         (255, 255, 255),
                         2,
                     )
+            if windows is not None:
+                img = _crop(img, windows[f - first], info["height"], output)
             proc.stdin.write(memoryview(img).cast("B"))
         proc.stdin.close()
         if proc.wait():

@@ -530,6 +530,7 @@ section {
   display: none !important;
 }
 .viewerHead button,
+.viewerHead select,
 .toolRow button,
 .cap button,
 .cap select,
@@ -555,6 +556,9 @@ section {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+#v {
+  transform-origin: top left;
 }
 #overlay {
   z-index: 1;

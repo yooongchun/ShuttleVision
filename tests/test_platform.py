@@ -117,6 +117,33 @@ class Playback(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertEqual(result["step"], 5)
 
+    def test_follow_preview_and_export_use_near_slot_after_swap(self):
+        from shuttle.core import workflow
+
+        d = self.root / 'sample'
+        d.mkdir()
+        rows = [dict(start=0, end=2), dict(start=3, end=4, identity=[1, 0])]
+        info = workflow.prepare(dict(duration=4, height=720, fps=30, corners=[[1, 2]],
+                                     doubles=False, rallies=rows), has_pose=True)
+        rows[0]['selected'] = False
+        tracks = [[[i, 0, -1, 0, [[x, 400, 1]] * 17] for i in range(90, 120)] for x in (300, 930)]
+        v.save(d / 'players.json', dict(corners=info['corners'], tracks=tracks))
+        with (patch.object(server, 'load', return_value=info),
+              patch('shuttle.core.analysis.analyse', return_value={'players': 2, 'rallies': []}),
+              patch('shuttle.engines.annotated.encode') as encode, patch.object(v, 'ff')):
+            status, _, response = self.request('/sample/follow?view=portrait')
+            self.assertEqual(status, 200, response)
+            path, = json.loads(response)
+            self.assertEqual(path['first'], 90)
+            self.assertEqual(path['windows'][0], [97.5, 0, 405, 720])
+            options = json.dumps(dict(follow='portrait', layers=['bones']))
+            status, _, response = self.request('/sample/render', 'POST', options, {'X-Selected': '1'})
+            self.assertEqual(status, 200, response)
+            encode.assert_called_once()
+            self.assertEqual(encode.call_args.kwargs['windows'], path['windows'])
+            self.assertEqual(encode.call_args.kwargs['view'], 'portrait')
+            self.assertEqual(encode.call_args.args[4][1][90][0][0], 300)
+
     def test_review_export_respects_player_and_visible_layers(self):
         from shuttle.core import workflow
         d = self.root / "sample"

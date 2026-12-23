@@ -286,8 +286,12 @@ $('file').onchange = () => {
     await init(key);
   });
 };
-function exportSize() {
-  const size = data.quality === 'proxy' ? data.sourceSize : data.size;
+function exportSize(view = '') {
+  let size = data.quality === 'proxy' ? data.sourceSize : data.size;
+  if (view && size) {
+    const [w, h] = size.map((x) => x - x % 2), ratio = view === 'portrait' ? 9 / 16 : 16 / 9;
+    size = [Math.min(w, h * ratio), Math.min(h, w / ratio)].map((x) => 2 * Math.round(x / 2));
+  }
   return size ? `${size.join('×')} · ${+fps().toFixed(3)} fps` : `${+fps().toFixed(3)} fps`;
 }
 function replayLayers() {
@@ -316,14 +320,16 @@ $('export').onclick = () => {
     return sum + end - start;
   }, 0);
   $('formTitle').textContent = '导出复盘视频';
-  $('fields').innerHTML = `<p><b>${rows().length} 个回合</b> · ${clock(duration)} · ${exportSize()}<br />按当前实拍画面导出，不包含 3D 窗口。</p>
+  $('fields').innerHTML = `<p><b>${rows().length} 个回合</b> · ${clock(duration)} · <span id="exportSize"></span><br />按所选视角导出，不包含 3D 窗口。</p>
     <div class="exportOptions">
+      <label>导出视角<select id="exportView"></select></label>
       <label>人体骨架<input id="exportBones" type="checkbox" ${bonesEnabled ? 'checked' : ''} ${bonesAvailable ? '' : 'disabled'} /></label>
       ${bonesAvailable ? '' : '<p>尚未完成与当前标定一致的姿态分析，无法导出人体骨架。</p>'}
       <label>移动热力图<input id="exportFootHeat" type="checkbox" ${footHeatEnabled ? 'checked' : ''} ${footHeatAvailable ? '' : 'disabled'} /></label>
       ${footHeatAvailable ? '' : '<p>需先标定球场并完成姿态分析，才能导出移动热力图。</p>'}
       <label>音频降噪<input id="exportDenoise" type="checkbox" ${denoiseActive ? 'checked' : ''} /></label>
     </div>`;
+  initFollowExport();
   $('applyForm').textContent = '确认导出';
   $('form').returnValue = '';
   $('form').onclose = () => {
@@ -331,6 +337,7 @@ $('export').onclick = () => {
     setExportLayer(config, 'bones', bonesAvailable && Boolean($('exportBones')?.checked));
     setExportLayer(config, 'footheat', footHeatAvailable && Boolean($('exportFootHeat')?.checked));
     config.denoise = Boolean($('exportDenoise')?.checked);
+    if ($('exportView').value) config.follow = $('exportView').value;
     run(async () => {
       busy(config.denoise ? '正在导出复盘视频 · 音频降噪…' : '正在导出复盘视频…');
       await api(id + '/render', JSON.stringify(config), { 'X-Selected': '1' });
@@ -415,8 +422,10 @@ function jumpHit(step) {
 }
 $('hitPrev').onclick = () => jumpHit(-1);
 $('hitNext').onclick = () => jumpHit(1);
+$('followView').onchange = syncFollow;
 function refresh() {
   syncPose();
+  syncFollow();
   flowControls();
   pointMap = new Map(data.points.map((p) => [p[0], p]));
   spaceMap = new Map(data.xyz.map((p) => [p[0], p.slice(1)]));
@@ -586,15 +595,10 @@ function render() {
   draw(f, r);
   scene(f, r);
 }
-function bounds() {
-  const k = Math.min(overlay.clientWidth / 1280, overlay.clientHeight / data.height);
-  return [k, (overlay.clientWidth - 1280 * k) / 2, (overlay.clientHeight - data.height * k) / 2];
-}
 function draw(f, r) {
-  const [c] = sizeCanvas(overlay),
-    [k, x0, y0] = bounds();
-  c.translate(x0, y0);
-  c.scale(k, k);
+  const [c] = sizeCanvas(overlay);
+  c.save();
+  frameView(c, f);
   c.lineCap = 'round';
   const pt = (x, y, radius, color, width = 2.6) => {
     c.strokeStyle = color;
@@ -668,6 +672,7 @@ function draw(f, r) {
       c.fillText(String(i + 1), tx, ty + 6);
     });
   }
+  c.restore();
 }
 function cancel() {
   mode = '';

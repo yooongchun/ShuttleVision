@@ -95,6 +95,12 @@
                     <button type="button" id="movementHeat" class="toolToggle" aria-pressed="false" title="在实拍画面叠加本回合人物移动轨迹热力图">移动热力图</button>
                   </div>
                 </div>
+                <select id="followView" aria-label="近场跟拍视角" title="单打近场跟拍 · 横屏会按全身动作自动留白" hidden>
+                  <option value="">原始视角</option>
+                  <option value="wide">近场跟拍 · 横屏 1.5×</option>
+                  <option value="roomy">近场跟拍 · 横屏 1.25×</option>
+                  <option value="portrait">近场跟拍 · 竖屏 9:16</option>
+                </select>
                 <button type="button" id="full" class="toolToggle" title="全屏回放">全屏</button>
               </div>
             </div>
@@ -341,6 +347,7 @@
     <div id="toast" role="status" hidden></div>
     <script src="/js/court.js"></script>
     <script src="/js/players.js"></script>
+    <script src="/js/follow.js"></script>
     <script src="/js/footheat.js"></script>
     <script src="/js/insights.js"></script>
     <script src="/js/selection.js"></script>
