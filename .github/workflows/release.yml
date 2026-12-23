@@ -1,0 +1,70 @@
+name: Release portable packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (defaults to shuttle.__version__)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win-x64
+          - os: macos-14
+            platform: mac-arm64
+          - os: macos-13
+            platform: mac-x64
+          - os: ubuntu-22.04
+            platform: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Prepare models and dependencies
+        env:
+          SHUTTLE_PYTHON: ${{ steps.python.outputs.python-path }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then launcher="./Start.cmd"; else launcher="./start.sh"; fi
+          "$launcher" --setup
+      - name: Build portable package
+        shell: bash
+        run: |
+          python -I scripts/build_portable.py --platform "${{ matrix.platform }}" --out dist
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShuttleVision-${{ matrix.platform }}
+          path: |
+            dist/ShuttleVision-*
+      - name: Publish to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+          fi
+          tag="v$version"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "ShuttleVision $version" \
+              --notes "Self-contained desktop packages: download, extract and launch. No Python or network required."
+          fi
+          gh release upload "$tag" dist/ShuttleVision-* --clobber

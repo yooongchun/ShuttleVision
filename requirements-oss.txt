@@ -1,0 +1,2 @@
+# Optional: Alibaba Cloud OSS model sync (source distribution only, no wheels).
+oss2

@@ -36,3 +36,7 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 node_modules/
+
+# Portable package build outputs
+/dist/
+/.build-cache/

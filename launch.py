@@ -10,44 +10,73 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-VENV = ROOT / ".venv"
-PYTHON = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def runtime_python():
+    """The interpreter shipped inside a portable package (absent in a source checkout)."""
+    from shuttle.runtime_paths import bundled_runtime
+
+    return bundled_runtime(ROOT)
+
+
+def venv_python():
+    return ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def active_venv():
+    """The project-local environment when it exists; portable packages install no venv."""
+    py = venv_python()
+    return py if py.is_file() else None
+
+
+def project_python():
+    """Interpreter that owns the project's dependencies: .venv, else the portable runtime."""
+    return active_venv() or runtime_python()
 
 
 def setup():
-    if not PYTHON.is_file():
-        if VENV.exists():
-            raise SystemExit("已有 .venv 不适用于此系统。请先将它移走，再执行 --setup。")
-        subprocess.run([sys.executable, "-I", "-m", "venv", str(VENV)], check=True)
-    subprocess.run(
-        [
-            str(PYTHON),
-            "-I",
-            "-m",
-            "pip",
-            "install",
-            "--only-binary=:all:",
-            "-r",
-            str(ROOT / "requirements.txt"),
-        ],
-        check=True,
-    )
-    # onnx is a build-time dependency for the TrackNet/InpaintNet graph conversion.
-    subprocess.run(
-        [str(PYTHON), "-I", "-m", "pip", "install", "onnx==1.23.2"],
-        check=True,
-    )
+    py = project_python()
+    if runtime_python() is None or active_venv() is not None:
+        if py is None:
+            venv = ROOT / ".venv"
+            if venv.exists():
+                raise SystemExit("已有 .venv 不适用于此系统。请先将它移走，再执行 --setup。")
+            subprocess.run([sys.executable, "-I", "-m", "venv", str(venv)], check=True)
+            py = venv_python()
+        subprocess.run(
+            [
+                str(py),
+                "-I",
+                "-m",
+                "pip",
+                "install",
+                "--only-binary=:all:",
+                "-r",
+                str(ROOT / "requirements.txt"),
+            ],
+            check=True,
+        )
+        # onnx is a build-time dependency for the TrackNet/InpaintNet graph conversion.
+        subprocess.run(
+            [str(py), "-I", "-m", "pip", "install", "onnx==1.23.2"],
+            check=True,
+        )
+    # Portable packages already ship dependencies; --setup only refreshes model weights.
     from shuttle.setup import fetch_models
 
     fetch_models.fetch_all(print)
-    return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), "--check"])
+    return subprocess.call([str(py), "-I", "-X", "utf8", str(ROOT / "launch.py"), "--check"])
 
 
 def diagnostics(v):
     from shuttle.engines import players, tracknet
+    from shuttle import __version__
     import scipy
 
+    print(f"ShuttleVision {__version__}")
     print(f"{platform.system()} {platform.machine()} | Python {platform.python_version()}")
+    if v.DATA != v.ROOT / "data" and not os.getenv("SHUTTLE_DATA"):
+        print(f"项目目录不可写或已自定义，数据目录: {v.DATA}")
     print(f"OpenCV {v.cv.__version__} | NumPy {v.np.__version__} | SciPy {scipy.__version__}")
     print("FFmpeg:", v.FF, "\nData:", v.DATA, "\nModels:", v.MODELS)
     # Exercise the same media path as real uploads, without personal videos.
@@ -142,35 +171,33 @@ def main():
     )
     parser.add_argument("--port", type=int, default=os.getenv("SHUTTLE_PORT", "8765"))
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args()
+    if args.version:
+        from shuttle import __version__
+
+        print(f"ShuttleVision {__version__}")
+        return 0
+    target = project_python()
+    if target is not None and Path(sys.executable).resolve() != target.resolve():
+        return subprocess.call([str(target), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
     if args.setup:
         return setup()
-    if args.upload_models:
-        if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
-            return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
+    if args.upload_models or args.download_models:
         from shuttle.setup import model_store
 
         try:
-            model_store.upload_models(print)
-            return 0
-        except Exception as exc:
-            print(f"OSS 上传失败：{exc}", file=sys.stderr)
-            return 1
-    if args.download_models:
-        if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
-            return subprocess.call([str(PYTHON), "-I", "-X", "utf8", str(ROOT / "launch.py"), *sys.argv[1:]])
-        from shuttle.setup import model_store
-
-        try:
+            if args.upload_models:
+                model_store.upload_models(print)
+                return 0
             if not model_store.download_models(print):
                 print("未配置 OSS 模型仓库；请设置 SHUTTLE_OSS_* 或 local.json 的 oss 配置", file=sys.stderr)
                 return 2
             return 0
         except Exception as exc:
-            print(f"OSS 下载失败：{exc}", file=sys.stderr)
+            label = "上传" if args.upload_models else "下载"
+            print(f"OSS {label}失败：{exc}", file=sys.stderr)
             return 1
-    if PYTHON.is_file() and Path(sys.prefix).resolve() != VENV.resolve():
-        return subprocess.call([str(PYTHON), "-I", str(ROOT / "launch.py"), *sys.argv[1:]])
     try:
         from shuttle.core import vision as v
     except ImportError as exc:

@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,9 +17,45 @@ def project_path(value):
     return (ROOT / Path(value).expanduser()).resolve()
 
 
+def user_data_dir():
+    """Writable per-user data directory for installations whose folder is read-only."""
+    if sys.platform == "win32":
+        base = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        return base / "ShuttleVision" / "data"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ShuttleVision" / "data"
+    base = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "shuttlevision" / "data"
+
+
+def resolve_data_dir(project_dir, fallback=user_data_dir):
+    """Prefer ``<project>/data``; fall back to the user profile when it is not writable."""
+    project_dir = Path(project_dir)
+    try:
+        project_dir.mkdir(parents=True, exist_ok=True)
+        probe = project_dir / (".write-" + uuid.uuid4().hex)
+        probe.write_bytes(b"")
+        probe.unlink()
+        return project_dir
+    except OSError:
+        return Path(fallback())
+
+
 WORK = project_path(os.getenv("RALLY_TOOLS") or LOCAL.get("tools", "tools"))
-DATA = project_path(os.getenv("SHUTTLE_DATA") or "data")
+DATA_IS_FALLBACK = False
+if os.getenv("SHUTTLE_DATA"):
+    DATA = project_path(os.getenv("SHUTTLE_DATA"))
+else:
+    DATA = resolve_data_dir(project_path("data"))
+    DATA_IS_FALLBACK = DATA != project_path("data")
 MODELS = project_path(os.getenv("SHUTTLE_MODELS") or "models")
+
+
+def bundled_runtime(root=ROOT):
+    """Return the embedded Python executable shipped in a portable package, if any."""
+    executable = "python.exe" if os.name == "nt" else "bin/python3"
+    candidate = Path(root) / "runtime" / executable
+    return candidate if candidate.is_file() else None
 
 
 def find_ffmpeg():

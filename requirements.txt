@@ -4,4 +4,4 @@ opencv-python-headless>=4.10,<6
 imageio-ffmpeg>=0.5,<1
 onnxruntime>=1.18,<2
 ncnn>=1.0,<2
-oss2
+openvino>=2025.0,<2027

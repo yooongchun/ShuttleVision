@@ -2,7 +2,23 @@
 
 本地导入 MP4，提取对抗回合，查看羽毛球轨迹、落点分区、个人训练报告与同步 3D 回放。支持 Huji 回合识别、选装 TrackNetV3 和 YOLOv8n-Pose。分析不需要云端 API；仓库不包含视频、分析记录或模型权重。
 
-## 三平台快速开始
+## 下载即用（推荐普通用户）
+
+不需要安装 Python 或任何环境。从 [GitHub Releases](https://github.com/yooongchun/ShuttleVision/releases) 下载对应平台的压缩包（`ShuttleVision-<版本>-<平台>.zip` / `.tar.gz`），完整解压到任意可写目录后：
+
+| 平台 | 启动 | 说明 |
+| --- | --- | --- |
+| Windows 10/11 x64 | 双击 `Start.cmd` | 若系统提示安全警告，选择「仍要运行」 |
+| macOS 12+（Apple Silicon / Intel） | 双击 `Start.command` | 首次被拦截时右键 → 打开；或终端 `chmod +x Start.command` 后运行 |
+| Linux x64（Ubuntu 22.04+） | `./start.sh` | 需要 `chmod +x start.sh` |
+
+压缩包已经内置：可重定位的 Python 3.12、全部依赖与硬件加速后端（OpenVINO / ONNX Runtime，CPU/GPU/NPU 自动选择）、FFmpeg（含 H.264/AAC）、TrackNetV3 / YOLOv8n-Pose / Huji / InpaintNet 模型权重，以及快速识别和导出所需的一切。整个使用过程**不需要联网**。
+
+- 解压后首次启动会生成 `data/`；如果程序目录是只读的（如放在 `/Applications` 或只读盘），数据会自动改存到用户目录（Windows `%LOCALAPPDATA%\ShuttleVision\data`、macOS `~/Library/Application Support/ShuttleVision/data`、Linux `~/.local/share/shuttlevision/data`），`--check` 会显示实际数据位置。
+- 升级版本时直接下载新的压缩包解压，将旧的 `data/` 文件夹复制到新目录即可保留比赛与分析缓存（或设置 `SHUTTLE_DATA` 指向旧数据目录）。
+- 模型权重许可提醒见包内 `THIRD_PARTY_NOTICES.md`（Huji 与 YOLOv8n-Pose 标注 AGPL-3.0）。
+
+## 三平台快速开始（从源码运行）
 
 使用 64 位 Python 3.10–3.14（推荐 3.12）、支持 H.264/AAC 的浏览器和可写的项目目录。首次执行 `--setup` 创建项目独立的 `.venv`，安装依赖、下载并转换模型（Huji 回合分类器、TrackNetV3、YOLOv8n-Pose，以及可用时的轨迹补全 InpaintNet），然后自动自检；不会安装系统软件。安装需要网络或本地 pip 包源。之后日常分析可离线运行。
 
@@ -170,6 +186,8 @@ web/
   css/                    app.css / selection.css / insights.css
   js/                     app.js / workflow.js / selection.js / players.js ...
 tests/                    使用合成输入的自动测试，无需私人视频或模型
+scripts/
+  build_portable.py       构建各平台自包含便携包（GitHub Releases 发布）
 data/                     运行时项目数据（不纳入版本控制）
 models/                   本机模型权重（不纳入版本控制）
 ```
@@ -178,8 +196,12 @@ models/                   本机模型权重（不纳入版本控制）
 
 - 启动服务：`python -I launch.py` 或 `python -m shuttle`
 - 环境自检：`python -I launch.py --check`
+- 查看版本：`python -I launch.py --version`
 - 测试：`python -I -m unittest discover -s tests -v`
 - 前端语法检查：`for f in web/js/*.js; do node --check "$f"; done`
+- 构建便携包（需已执行过一次 `--setup` 以准备模型）：`python -I scripts/build_portable.py --platform win-x64`（或 `--all`）；产物输出到 `dist/` 并附 `.sha256`，同平台构建会自动运行包内 `--check`。构建下载的运行时和 wheel 缓存在 `.build-cache/`。发布到 GitHub Releases：先 `gh auth login`，再执行 `python -I scripts/build_portable.py --all --upload gh-releases`。
+
+便携包说明：包内 `runtime/` 为可重定位的 Python 3.12（Windows 使用 python.org 官方压缩版，macOS/Linux 使用 python-build-standalone），依赖用 `pip install --target --platform ...` 按目标平台抓取并安装到 `runtime/Lib/site-packages`（跨平台构建也可在任意有网络的机器完成）；`tools/encoder/ffmpeg` 取自 `imageio-ffmpeg` wheel 内对应平台的二进制；`models/` 复制本机已校验的权重（InpaintNet 可选，缺失时给出警告）。`requirements.txt` 不再包含仅用于 OSS 同步的 `oss2`，需要时从源码执行 `pip install -r requirements-oss.txt`。
 
 运行测试：`python -I -m unittest discover -s tests -v`。未安装 FFmpeg 时会跳过转码测试。
 

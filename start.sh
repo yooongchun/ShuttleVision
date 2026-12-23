@@ -3,6 +3,8 @@ set -eu
 cd "$(dirname "$0")"
 if [ -x .venv/bin/python ]; then
     python=.venv/bin/python
+elif [ -x runtime/bin/python3 ]; then
+    python=runtime/bin/python3
 elif [ -n "${SHUTTLE_PYTHON:-}" ]; then
     python=$SHUTTLE_PYTHON
 else

@@ -54,6 +54,28 @@ class Paths(unittest.TestCase):
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             )
 
+    def test_writable_data_dir_is_used_directly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "data"
+            self.assertEqual(paths.resolve_data_dir(target, fallback=lambda: Path(tmp) / "fallback"), target)
+
+    def test_readonly_project_dir_falls_back_to_user_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "readonly"
+            project.mkdir()
+            fallback = Path(tmp) / "profile-data"
+            with patch.object(Path, "mkdir", side_effect=PermissionError("denied")):
+                self.assertEqual(paths.resolve_data_dir(project, fallback=lambda: fallback), fallback)
+
+    def test_portable_runtime_detected_only_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(paths.bundled_runtime(root))
+            exe = root / "runtime" / ("python.exe" if os.name == "nt" else "bin/python3")
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"")
+            self.assertEqual(paths.bundled_runtime(root), exe)
+
 
 class Playback(unittest.TestCase):
     def setUp(self):
