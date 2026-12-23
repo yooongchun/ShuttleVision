@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-from .core import vision as v, camera, workflow, media, collection
+from .core import vision as v, camera, workflow, media, collection, gallery
 from .engines import tracknet, players
 from .runtime_paths import sha256_file
 
@@ -466,6 +466,38 @@ def collection_list():
     return out
 
 
+def start_path_import(src, quality="proxy", project_id=None):
+    """Create a project directory for a referenced original and analyse it in the background."""
+    d = v.DATA / (project_id or uuid.uuid4().hex)
+    d.mkdir()
+    status[d.name] = dict(percent=1, text="等待分析")
+    threading.Thread(
+        target=analyse, args=(d, src.name[:250], quality), kwargs={"source": src}, daemon=True
+    ).start()
+    return d.name
+
+
+def start_gallery_import(project_id, src):
+    return start_path_import(src, project_id=project_id)
+
+
+def gallery_snapshot():
+    return gallery.snapshot(progress_lookup=lambda key: status.get(key))
+
+
+def read_json_body(handler, message):
+    n = int(handler.headers.get("Content-Length", "0"))
+    if not 0 < n <= 20000:
+        raise ValueError(message)
+    try:
+        request = json.loads(handler.rfile.read(n))
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if not isinstance(request, dict):
+        raise ValueError(message)
+    return request
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -479,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def file(self, p):
+    def file(self, p, content_type=None):
         if not p.is_file():
             return self.send_error(404)
         size = p.stat().st_size
@@ -513,12 +545,16 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.send_header(
             "Content-Type",
-            {
+            content_type
+            or {
                 "js": "application/javascript",
                 "mp4": "video/mp4",
+                "m4v": "video/mp4",
+                "mov": "video/mp4",
+                "jpg": "image/jpeg",
                 "css": "text/css",
                 "html": "text/html; charset=utf-8",
-            }[p.suffix[1:]],
+            }[p.suffix[1:].lower()],
         )
         if p.name in ("rallies.mp4", "highlight.mp4", "clips.mp4"):
             self.send_header("Content-Disposition", "attachment; filename=" + p.name)
@@ -536,10 +572,32 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(block)
                 left -= len(block)
 
+    def send_thumb(self, fid, *, head=False):
+        target = gallery.thumb_for(fid)
+        if not target:
+            return self.send_error(404)
+        jpg = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(jpg)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        if not head:
+            self.wfile.write(jpg)
+
     def do_HEAD(self):
         path = urlsplit(self.path).path
         if self.headers.get("Host") != HOST:
             return self.send_error(403)
+        gm = re.fullmatch(r"/gallery/(media|thumb)/([0-9a-f]{20})", path)
+        if gm:
+            item = gallery.resolve_file(gm[2])
+            if not item:
+                return self.send_error(404)
+            if gm[1] == "thumb":
+                return self.send_thumb(gm[2], head=True)
+            target = Path(item["path"])
+            return self.file(target) if target.is_file() else self.send_error(404)
         match = re.fullmatch(r"/(sample|[0-9a-f]{32})/(video|source|video-denoised|source-denoised|rallies|highlight|clips)\.mp4", path)
         if not match:
             return self.send_error(404)
@@ -580,6 +638,18 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get("Origin", f"http://{HOST}") != f"http://{HOST}"
             )
         ):
+            if post:
+                # Drain small request bodies so closing the socket does not reset the client connection.
+                try:
+                    remaining = min(int(self.headers.get("Content-Length", "0")), 1 << 20)
+                except ValueError:
+                    remaining = 0
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            self.close_connection = True
             return self.send_error(403)
         path = urlsplit(self.path).path
         try:
@@ -595,10 +665,36 @@ class Handler(BaseHTTPRequestHandler):
                 "/js/selection.js",
                 "/css/selection.css",
                 "/js/insights.js",
+                "/js/gallery.js",
                 "/css/insights.css",
+                "/css/gallery.css",
                 "/css/app.css",
             ):
                 return self.file(WEB / (path[1:] or "index.html"))
+            gm = re.fullmatch(r"/gallery/(media|thumb)/([0-9a-f]{20})", path)
+            if gm and not post:
+                if gm[1] == "thumb":
+                    return self.send_thumb(gm[2])
+                item = gallery.resolve_file(gm[2])
+                if not item:
+                    return self.send_error(404)
+                return self.file(Path(item["path"]))
+            if path == "/api/gallery" and not post:
+                return self.send(gallery_snapshot())
+            if path == "/api/gallery/folders" and post:
+                request = read_json_body(self, "文件夹参数无效")
+                return self.send(gallery.add_folder(request.get("path")))
+            if path == "/api/gallery/folders/remove" and post:
+                request = read_json_body(self, "文件夹参数无效")
+                return self.send(gallery.remove_folder(request.get("path")))
+            if path == "/api/gallery/scan" and post:
+                request = read_json_body(self, "扫描参数无效")
+                return self.send(gallery.scan(request.get("path")))
+            if path == "/api/gallery/import" and post:
+                request = read_json_body(self, "导入参数无效")
+                result = gallery.import_video(request.get("path"), start_import=start_gallery_import)
+                result["id"] = result.pop("project")
+                return self.send(result)
             if path == "/api" and not post:
                 files = sorted(
                     v.DATA.glob("*/analysis.json"), key=lambda p: p.stat().st_mtime, reverse=True
@@ -675,11 +771,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("找不到该视频文件") from exc
                 if not src.is_file():
                     raise ValueError("该路径不是视频文件")
-                if src.suffix.lower() != ".mp4":
-                    raise ValueError("仅支持 MP4 文件")
+                if src.suffix.lower() not in gallery.VIDEO_EXT:
+                    raise ValueError("仅支持 MP4 / MOV / M4V 文件")
                 size = src.stat().st_size
                 if not 32 < size < 20 * 1024**3:
-                    raise ValueError("仅支持 20 GB 以内的 MP4 文件")
+                    raise ValueError("仅支持 20 GB 以内的视频文件")
                 try:
                     with src.open("rb") as stream:
                         stream.read(1)

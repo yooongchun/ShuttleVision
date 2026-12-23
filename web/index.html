@@ -8,9 +8,10 @@
     <link rel="stylesheet" href="/css/app.css" />
     <link rel="stylesheet" href="/css/insights.css" />
     <link rel="stylesheet" href="/css/selection.css" />
+    <link rel="stylesheet" href="/css/gallery.css" />
     <link rel="icon" href="data:," />
   </head>
-  <body>
+  <body data-view="gallery">
     <header class="appHeader">
       <div class="wrap headerBar">
         <div class="brand">
@@ -33,6 +34,10 @@
           </div>
           <b class="tag">比赛复盘</b>
         </div>
+        <nav id="viewSwitch" class="viewSwitch" aria-label="切换视图">
+          <button type="button" data-view="gallery" aria-current="page">视频画廊</button>
+          <button type="button" data-view="workspace">分析工作台</button>
+        </nav>
         <div class="headerActions">
           <label id="libraryLabel" class="projectPicker" for="library">
             <span>本地项目</span>
@@ -44,6 +49,81 @@
         </div>
       </div>
     </header>
+    <section id="galleryView" class="wrap" hidden>
+      <div class="gHead">
+        <div class="gHeadCopy">
+          <span class="eyebrow">本机视频库 · 只读扫描</span>
+          <h1>视频画廊</h1>
+          <p id="gStats" class="gStats"></p>
+        </div>
+        <div class="gHeadActions">
+          <button type="button" id="gRefreshAll" class="toolToggle" title="重新扫描全部文件夹，发现新增或变化的视频">↻ 全部重新扫描</button>
+        </div>
+      </div>
+
+      <section class="gFolders">
+        <div class="gFoldersHead flex">
+          <div class="panelTitle inline">
+            <h2>已添加的文件夹</h2>
+            <small>递归扫描 MP4 / MOV / M4V · 不修改原文件</small>
+          </div>
+        </div>
+        <div id="gFolderList" class="gFolderList"></div>
+        <form id="gFolderForm" class="gFolderForm" autocomplete="off">
+          <input
+            id="gFolderPath"
+            type="text"
+            placeholder="输入文件夹完整路径，例如 D:\Videos\Badminton"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="文件夹完整路径"
+          />
+          <button type="submit" id="gFolderAdd" class="lime">＋ 添加文件夹</button>
+        </form>
+      </section>
+
+      <div class="gToolbar">
+        <div id="gFilters" class="gFilters" role="tablist" aria-label="按状态筛选"></div>
+        <div class="space"></div>
+        <label class="gSearch">
+          <span aria-hidden="true">⌕</span>
+          <input id="gQuery" type="search" placeholder="搜索文件名或路径…" autocomplete="off" aria-label="搜索视频" />
+        </label>
+        <div id="gGroupSwitch" class="gGroupSwitch" role="group" aria-label="分组方式">
+          <button type="button" data-group="date" class="on" aria-pressed="true">按日期</button>
+          <button type="button" data-group="folder" aria-pressed="false">按文件夹</button>
+        </div>
+      </div>
+
+      <div id="gEmpty" class="gEmpty" hidden>
+        <div class="gEmptyCard">
+          <span class="introMark" aria-hidden="true">SV</span>
+          <span class="eyebrow">从磁盘开始</span>
+          <h2>添加录像文件夹，自动按日期归集</h2>
+          <p>输入存放比赛录像的文件夹路径，画廊会递归扫描其中的视频并按日期分组展示，点击卡片即可预览或导入分析。</p>
+          <div class="featureRow" aria-hidden="true">
+            <span>只读扫描</span>
+            <span>缩略图缓存</span>
+            <span>一键预览</span>
+            <span>导入分析</span>
+          </div>
+        </div>
+      </div>
+      <div id="gGroups" class="gGroups"></div>
+      <div id="gNoMatch" class="gNoMatch" hidden>没有符合当前筛选或搜索条件的视频。</div>
+
+      <section id="gUnlinked" class="gUnlinked" hidden>
+        <div class="gGroupHead">
+          <div>
+            <h2>已分析项目 · 未关联文件夹</h2>
+            <small>通过上传导入，或原片位置不在已添加文件夹内的项目</small>
+          </div>
+        </div>
+        <div id="gUnlinkedGrid" class="gGrid"></div>
+      </section>
+
+      <div id="gFooter" class="gFooter"></div>
+    </section>
     <main class="wrap" hidden>
       <nav id="steps" aria-label="分析步骤">
         <button type="button" data-step="1" title="导入新视频并识别回合"><span class="stepLabel">导入识别</span><small></small></button>
@@ -319,6 +399,35 @@
         <button type="button" id="collectionExport" class="lime">导出合集视频</button>
       </div>
     </dialog>
+    <dialog id="previewDialog" class="modal gPreviewDialog" aria-label="视频预览">
+      <div class="gPreviewTop">
+        <div class="gPreviewNav">
+          <button type="button" id="gPrevItem" class="iconButton" title="上一项 ←" aria-label="上一项">‹</button>
+          <span id="gPreviewPos" class="gPreviewPos"></span>
+          <button type="button" id="gNextItem" class="iconButton" title="下一项 →" aria-label="下一项">›</button>
+        </div>
+        <button type="button" id="gPreviewClose" class="iconButton closeButton" aria-label="关闭预览">✕</button>
+      </div>
+      <div class="gPreviewStage">
+        <video id="gPreviewVideo" playsinline controls preload="metadata"></video>
+        <div id="gPreviewFallback" class="gPreviewFallback" hidden>
+          <b>浏览器无法直接播放此视频</b>
+          <small id="gPreviewFallbackText">视频可能使用浏览器不支持的编码，导入分析后会生成兼容的代理预览。</small>
+          <button type="button" id="gPreviewFallbackAction" class="lime">导入并分析</button>
+        </div>
+      </div>
+      <div class="gPreviewInfo">
+        <div class="gPreviewTitleRow">
+          <h2 id="gPreviewName"></h2>
+          <span id="gPreviewBadge"></span>
+          <div class="space"></div>
+          <button type="button" id="gPreviewCopy">复制路径</button>
+          <button type="button" id="gPreviewAction" class="lime"></button>
+        </div>
+        <p id="gPreviewPath" class="gPreviewPath"></p>
+        <div id="gPreviewMeta" class="gPreviewMeta"></div>
+      </div>
+    </dialog>
     <dialog id="busy" class="modal busyModal">
       <div class="busyHead">
         <span class="spinner" aria-hidden="true"></span>
@@ -353,6 +462,7 @@
     <script src="/js/selection.js"></script>
     <script src="/js/workflow.js"></script>
     <script src="/js/collection.js"></script>
+    <script src="/js/gallery.js"></script>
     <script src="/js/app.js"></script>
   </body>
 </html>

@@ -67,18 +67,41 @@ async function run(task) {
   }
 }
 let canEnhance = false, canPose = false;
+async function refreshLibrary() {
+  const list = await api('api');
+  $('library').replaceChildren(...list.map((q) => new Option(`${q.name} · ${stepNames[q.step]}`, q.id)));
+  $('library').hidden = $('libraryLabel').hidden = !list.length;
+  const hasProject = Boolean(data);
+  if (document.body.dataset.view !== 'gallery') {
+    $('empty').hidden = Boolean(list.length) || hasProject;
+    main.hidden = !list.length && !hasProject;
+  }
+  $('export').disabled = !list.length && !hasProject;
+  return list;
+}
 async function init(target) {
   const engines = await api('engines').catch(() => ({}));
   canEnhance = Boolean(engines.tracknet);
   canPose = Boolean(engines.pose);
-  const list = await api('api');
-  $('library').replaceChildren(...list.map((q) => new Option(`${q.name} · ${stepNames[q.step]}`, q.id)));
-  $('library').hidden = $('libraryLabel').hidden = !list.length;
-  $('empty').hidden = !!list.length;
-  main.hidden = !list.length;
-  $('export').disabled = !list.length;
-  if (list.length) await load(target || list[0].id);
+  const list = await refreshLibrary();
+  if (target) await load(target);
+  else if (list.length && document.body.dataset.view !== 'gallery') await load(list[0].id);
   await refreshCollectionButton();
+}
+async function openProject(target) {
+  const engines = await api('engines').catch(() => ({}));
+  canEnhance = Boolean(engines.tracknet);
+  canPose = Boolean(engines.pose);
+  const list = await refreshLibrary();
+  if (!list.some((q) => q.id === target)) await refreshLibrary();
+  if (window.galleryUI) window.galleryUI.showWorkspace();
+  else {
+    document.body.dataset.view = 'workspace';
+    $('galleryView').hidden = true;
+    main.hidden = false;
+  }
+  await load(target);
+  window.scrollTo(0, 0);
 }
 async function refreshCollectionButton() {
   try {
@@ -115,6 +138,8 @@ async function load(target) {
   resetCourt();
   setReplaySource(false);
   syncAudioButton();
+  main.hidden = false;
+  $('empty').hidden = true;
   $('seek').max = data.duration;
   $('masterView').hidden = data.quality !== 'proxy';
   $('replayInfo').textContent = data.size ? `${mediaDescription()} · ${+data.fps.toFixed(3)} fps${data.rallies_engine === 'huji' ? ' · Huji 回合分类' : data.rallies_engine === 'rallycut' ? ' · RallyCut 切分' : ''} · ` : '';
@@ -254,7 +279,8 @@ $('importPathGo').onclick = () => {
     if (step() === 2) await flushSelection();
     const key = await api('import-path', JSON.stringify({ path }), { 'Content-Type': 'application/json' });
     await waitJob(key);
-    await init(key);
+    $('importPath').value = '';
+    await openProject(key);
   });
 };
 $('importPath').onkeydown = (e) => {
@@ -283,7 +309,7 @@ $('file').onchange = () => {
     if (step() === 2) await flushSelection();
     const key = await api('upload', file, { 'X-Name': encodeURIComponent(file.name), 'X-Quality': 'proxy' });
     await waitJob(key);
-    await init(key);
+    await openProject(key);
   });
 };
 function exportSize(view = '') {
@@ -820,5 +846,17 @@ new ResizeObserver(() => (dirty = true)).observe(arena);
 initPlayers();
 initFootHeat();
 initFlow();
-run(() => init());
+window.app = {
+  openProject,
+  refreshLibrary,
+  hasProject: () => Boolean(data),
+};
+if (window.galleryUI) {
+  run(async () => {
+    await init();
+    window.galleryUI.start();
+  });
+} else {
+  run(() => init());
+}
 render();

@@ -364,13 +364,13 @@ class Playback(unittest.TestCase):
 
     @unittest.skipUnless(v.FF, "FFmpeg not installed")
     def test_path_import_references_original_without_copying(self):
-        decoy = self.root / "not-video.mov"
+        decoy = self.root / "not-video.avi"
         decoy.write_bytes(b"x" * 64)
         missing = self.root / "missing.mp4"
         for body, expected in [
             (json.dumps({"path": "relative.mp4"}), "绝对路径"),
             (json.dumps({"path": str(missing)}), "找不到"),
-            (json.dumps({"path": str(decoy)}), "仅支持 MP4"),
+            (json.dumps({"path": str(decoy)}), "仅支持 MP4 / MOV / M4V"),
             (b"{", "导入参数"),
         ]:
             status, _, response = self.request("/import-path", "POST", body)
