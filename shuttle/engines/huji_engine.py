@@ -6,7 +6,6 @@ the existing RallyCut and motion-tracker fallbacks when the runtime or models
 are missing.
 """
 
-from collections import deque
 import hashlib
 import os
 from pathlib import Path
@@ -20,7 +19,10 @@ LABELS = {0: "pickball", 1: "playball", 2: "transition"}
 INPUT = 640
 SAMPLE_FPS = 6
 WINDOW_SECONDS = 2.0
-WINDOW_COUNT = 6
+WINDOW_GAP = 2.0
+WINDOW_THRESHOLD = 0.5
+WINDOW_MARGIN = 0.1
+WINDOW_MIN_DURATION = 0.2
 
 # Upstream model digests at hhoao/huji-algorithm (resources/ncnn_models/badminton).
 FILES = {
@@ -161,11 +163,9 @@ def _sample_frames(video, progress=None):
         cap.release()
 
 
-def infer(video, kind="singles", *, crop=None, progress=None):
-    """Run Huji at ~6 Hz and return dense class probabilities on the playback timeline."""
-    net, ncnn = _load(kind)
+def _classify_frames(net, ncnn, sampled, crop=None, progress=None):
     rows = []
-    for t, frame in _sample_frames(video, progress=progress):
+    for t, frame in sampled:
         rgb = _prepare(frame, crop)
         pix = ncnn.Mat.from_pixels(rgb, ncnn.Mat.PixelType.PIXEL_RGB, INPUT, INPUT)
         pix.substract_mean_normalize([], [1 / 255.0, 1 / 255.0, 1 / 255.0])
@@ -181,71 +181,232 @@ def infer(video, kind="singles", *, crop=None, progress=None):
         if total > 0:
             probs /= total
         rows.append(dict(t=t, label=int(probs.argmax()), probs=probs.round(5).tolist()))
-    return dict(kind=kind, fps=SAMPLE_FPS, samples=len(rows), labels=LABELS, frames=rows)
+        if progress:
+            progress(t)
+    return rows
 
 
-def windows(frames, *, interval=WINDOW_SECONDS, count=WINDOW_COUNT):
-    """Upstream Huji continuous play classifier: dense play samples -> play windows."""
-    actions = [float(f["t"]) for f in frames if int(f.get("label", 0)) == 1]
-    if not actions:
+def infer(video, kind="singles", *, crop=None, progress=None):
+    """Run Huji at ~6 Hz and return dense class probabilities on the playback timeline."""
+    net, ncnn = _load(kind)
+    frames = _classify_frames(net, ncnn, _sample_frames(video, progress=progress), crop, progress)
+    return dict(kind=kind, fps=SAMPLE_FPS, samples=len(frames), labels=LABELS, frames=frames)
+
+
+def windows(frames, *, smooth=WINDOW_SECONDS, threshold=WINDOW_THRESHOLD,
+            margin=WINDOW_MARGIN, gap=WINDOW_GAP, min_duration=WINDOW_MIN_DURATION):
+    """Turn dense Huji play probabilities into rally spans.
+
+    The upstream rule required six play samples inside any two-second window and
+    reset after every output.  On a low-confidence model that turns random label
+    flicker into many short rallies.  Instead smooth the playball probability,
+    use hysteresis so a brief dip does not cut a rally, bridge short gaps and
+    drop tiny fragments.  Edge padding keeps a rally that starts or ends at the
+    video boundary from being trimmed.
+    """
+    if not frames:
         return []
-    result, window, start, end = [], deque(), 0, 0
-    n = len(actions)
-    while end < n:
-        window.append(actions[end])
-        while window and window[-1] - window[0] > interval:
-            window.popleft()
-            start += 1
-        if len(window) >= count:
-            last = end
-            while last + 1 < n:
-                window.append(actions[last + 1])
-                while window and window[-1] - window[0] > interval:
-                    window.popleft()
-                if len(window) >= count:
-                    last += 1
-                else:
-                    break
-            result.append([round(actions[start], 3), round(actions[last], 3)])
-            end = last + 1
-            start = end
-            window.clear()
+    times = np.array([float(f["t"]) for f in frames], dtype=float)
+    play = []
+    for f in frames:
+        probs = f.get("probs")
+        if isinstance(probs, (list, tuple)) and len(probs) > 1 and max(probs) > 0:
+            play.append(float(probs[1]))
         else:
-            end += 1
-    return result
+            play.append(1.0 if int(f.get("label", 0)) == 1 else 0.0)
+    play = np.asarray(play, dtype=float)
+    k = min(len(play), max(1, int(round(smooth * SAMPLE_FPS)) | 1))
+    left = k // 2
+    kernel = np.ones(k) / k
+    padded = np.pad(play, (left, k - 1 - left), mode="constant", constant_values=0.0)
+    valid = np.pad(np.ones(len(play)), (left, k - 1 - left), mode="constant", constant_values=0.0)
+    weight = np.convolve(valid, kernel, mode="valid")
+    smoothed = np.divide(
+        np.convolve(padded, kernel, mode="valid"),
+        weight,
+        out=np.zeros_like(weight),
+        where=weight > 0,
+    )
+    spans = []
+    active = False
+    start = 0
+    for i, value in enumerate(smoothed):
+        if not active and value >= threshold + margin:
+            active = True
+            start = i
+        elif active and value < threshold - margin:
+            active = False
+            spans.append([times[start], times[i - 1]])
+    if active:
+        spans.append([times[start], times[-1]])
+    merged = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] <= gap:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    step = 1.0 / SAMPLE_FPS
+    return [
+        [round(float(a), 3), round(float(b), 3)]
+        for a, b in merged
+        if b - a + step >= min_duration
+    ]
 
 
-def auto_kind(video, info=None):
-    """Choose single/double classifier using the bundled pose detector if possible."""
+CANVAS_WIDTH = 1280
+
+
+def active_counts(rows, *, min_frames=0.7, drift=10.0, edge=4.0, width=CANVAS_WIDTH):
+    """Count non-background, non-edge-clipped people in sampled detection frames.
+
+    ``rows`` is a list of ``players.detect`` results; their boxes use the
+    1280-wide canvas produced by that detector regardless of the replay size,
+    so ``width`` defaults to ``CANVAS_WIDTH``.  Wall posters and other static
+    human-like pictures show up at almost the same box across frames; people
+    clipped by the left/right frame edge are usually on adjacent courts.
+    """
+    frames = len(rows)
+    flat = []
+    for fi, det in enumerate(rows):
+        for j, item in enumerate(det):
+            box = [float(v) for v in item[1]]
+            flat.append((fi, j, box))
+    clusters = []
+    for fi, j, box in flat:
+        cx = box[0] + box[2] / 2
+        cy = box[1] + box[3] / 2
+        for cl in clusters:
+            if (
+                abs(cx - cl["cx"]) <= drift
+                and abs(cy - cl["cy"]) <= drift
+                and abs(box[2] - cl["w"]) <= 0.25 * max(1.0, cl["w"])
+                and abs(box[3] - cl["h"]) <= 0.25 * max(1.0, cl["h"])
+            ):
+                cl["frames"].add(fi)
+                cl["items"].append((fi, j, box))
+                break
+        else:
+            clusters.append(
+                dict(cx=cx, cy=cy, w=box[2], h=box[3],
+                     frames={fi}, items=[(fi, j, box)])
+            )
+    static = set()
+    need = max(3, int(np.ceil(frames * min_frames)))
+    for cl in clusters:
+        if len(cl["frames"]) < need:
+            continue
+        centers = np.asarray(
+            [[box[0] + box[2] / 2, box[1] + box[3] / 2]
+             for _, _, box in cl["items"]],
+            dtype=float,
+        )
+        if np.max(np.linalg.norm(centers - np.median(centers, axis=0), axis=1)) <= drift:
+            for fi, j, _ in cl["items"]:
+                static.add((fi, j))
+    counts = []
+    for fi, det in enumerate(rows):
+        count = 0
+        for j, item in enumerate(det):
+            if (fi, j) in static:
+                continue
+            x, _y, w, _h = [float(v) for v in item[1]]
+            if x <= edge or x + w >= width - edge:
+                continue
+            count += 1
+        counts.append(count)
+    return counts
+
+
+def kind_vote(counts):
+    """Majority vote from active-player counts: singles, doubles, or None."""
+    if not counts:
+        return None, 0.0
+    share = sum(1 for c in counts if c >= 3) / len(counts)
+    if share >= 0.6:
+        return "doubles", share
+    if share <= 0.4:
+        return "singles", share
+    return None, share
+
+
+def detect_kind(video, info=None):
+    """Inspect sampled frames to decide singles/doubles without running Huji."""
+    detail = dict(kind=None, counts=[], share=0.0, evidence=False, reason="")
     if info and info.get("doubles") is True:
-        return "doubles"
+        detail.update(kind="doubles", evidence=True, reason="项目已设置双打")
+        return detail
     try:
         from . import players
+
         if not players.MODEL.is_file():
-            return "singles"
+            detail["reason"] = "缺少姿态模型"
+            return detail
         net = v.load_net(players.MODEL, players.SHA)
         cap = v.capture(video)
+        rows = []
         try:
             n = int(cap.get(cv.CAP_PROP_FRAME_COUNT))
-            counts = []
             for fraction in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9):
                 cap.set(cv.CAP_PROP_POS_FRAMES, max(0, int(n * fraction)))
                 ok, frame = cap.read()
                 if ok:
-                    counts.append(len(players.detect(net, frame)))
+                    rows.append(players.detect(net, frame))
         finally:
             cap.release()
-        if counts and sorted(counts)[len(counts) // 2] >= 3:
-            return "doubles"
-    except Exception:
-        pass
-    return "singles"
+        if len(rows) < 2:
+            detail["reason"] = "无法读取足够画面"
+            return detail
+        counts = active_counts(rows)
+        kind, share = kind_vote(counts)
+        evidence = max(counts, default=0) >= 2
+        if not evidence:
+            kind = None
+        detail.update(
+            kind=kind,
+            counts=counts,
+            share=round(float(share), 3),
+            evidence=evidence,
+            reason=(
+                "未在画面中稳定检测到球员"
+                if not evidence
+                else ("" if kind else "画面中人数难以稳定判断单打或双打")
+            ),
+        )
+        return detail
+    except Exception as exc:
+        detail["reason"] = "姿态检测不可用：" + str(exc)[:60]
+        return detail
+
+
+def auto_kind(video, info=None):
+    """Choose single/double classifier, or None when it cannot be determined."""
+    return detect_kind(video, info)["kind"]
+
+
+def _quality(frames):
+    if not frames:
+        return 0.0, 0.0
+    probs = np.asarray(
+        [f.get("probs") if isinstance(f.get("probs"), (list, tuple)) and len(f["probs"]) > 1
+         else [0.0, 1.0 if int(f.get("label", 0)) == 1 else 0.0, 0.0] for f in frames],
+        dtype=float,
+    )
+    top = float(probs.max(axis=1).mean())
+    play = probs[:, 1]
+    ambiguous = float(np.mean((play >= 0.3) & (play <= 0.7)))
+    return top, ambiguous
+
+
+def is_reliable(meta):
+    """Whether the classifier was confident enough to be trusted blindly."""
+    return float(meta.get("confidence", 0.0)) >= 0.75 and float(meta.get("ambiguous", 1.0)) <= 0.4
 
 
 def _summarize(result, kind):
     counts = {name: 0 for name in LABELS.values()}
     for frame in result["frames"]:
         counts[LABELS.get(int(frame["label"]), "pickball")] += 1
+    confidence, ambiguous = _quality(result["frames"])
     return dict(
         model="Huji YOLO11n-cls",
         backend="ncnn CPU",
@@ -253,18 +414,49 @@ def _summarize(result, kind):
         sample_fps=SAMPLE_FPS,
         samples=result["samples"],
         counts=counts,
+        confidence=round(confidence, 3),
+        ambiguous=round(ambiguous, 3),
         window_seconds=WINDOW_SECONDS,
-        window_count=WINDOW_COUNT,
+        window_gap=WINDOW_GAP,
+        window_threshold=WINDOW_THRESHOLD,
+        window_margin=WINDOW_MARGIN,
         windows=windows(result["frames"]),
     )
 
 
+def _reliability(meta):
+    return float(meta.get("confidence", 0.0)) - float(meta.get("ambiguous", 1.0))
+
+
+def _run_kind(video, kind, *, crop=None, progress=None):
+    meta = _summarize(infer(video, kind, crop=crop, progress=progress), kind)
+    meta["reliable"] = is_reliable(meta)
+    return meta
+
+
 def detect_rallies(video, scan, *, kind=None, progress=None, crop=None, info=None):
-    """Return (rows, metadata) from Huji, or ([], metadata) when no play window exists."""
-    if kind is None or kind == "auto":
+    """Return (rows, metadata) from Huji, or ([], metadata) when no play window exists.
+
+    When the classifier was chosen automatically and its output is unreliable,
+    try the other discipline once and keep the more confident result.  If
+    neither model is reliable, return no rows so the caller can fall back to a
+    motion-based segmenter instead of emitting fragmented rallies.
+    """
+    explicit = kind is not None and kind != "auto"
+    if not explicit:
         kind = auto_kind(video, info)
-    result = infer(video, kind, crop=crop, progress=progress)
-    meta = _summarize(result, kind)
+        if kind is None:
+            raise ValueError("无法自动判断单打或双打，请手动选择")
+    meta = _run_kind(video, kind, crop=crop, progress=progress)
+    if not meta["reliable"] and not explicit:
+        other = "doubles" if kind == "singles" else "singles"
+        if available(other):
+            alt = _run_kind(video, other, crop=crop, progress=progress)
+            if alt["reliable"] or _reliability(alt) > _reliability(meta):
+                kind, meta = other, alt
+    if not meta["reliable"] and not explicit:
+        meta["fallback_reason"] = "Huji 分类置信度不足，回退其他回合切分方式"
+        return [], meta
     duration = float(scan.get("duration", 0) or 0)
     rows = []
     for a, b in meta["windows"]:
