@@ -729,6 +729,7 @@ function extendService(points) {
   const dx = x0 - x1 + x2 - x3,
     dy = y0 - y1 + y2 - y3,
     det = ax * by - bx * ay;
+  if (!Number.isFinite(det) || Math.abs(det) < 1) throw Error('无法外推底线，请按顺序重新标定');
   const g = (dx * by - bx * dy) / det,
     h = (ax * dy - dx * ay) / det;
   function transform(u, v) {
@@ -740,7 +741,14 @@ function extendService(points) {
     ];
   }
   const t = (6.7 - 1.98) / 3.96;
-  return [transform(0, -t), transform(1, -t), transform(1, 1 + t), transform(0, 1 + t)];
+  const corners = [transform(0, -t), transform(1, -t), transform(1, 1 + t), transform(0, 1 + t)];
+  if (corners.some((p) => !p.every((c) => Number.isFinite(c) && Math.abs(c) < 5000)))
+    throw Error('前发球线外推失败，请检查四个点的顺序或改用双打外线重新标定');
+  const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+  const signs = corners.map((p, i) => Math.sign(cross(p, corners[(i + 1) % 4], corners[(i + 2) % 4])));
+  if (signs.some((s) => s === 0) || new Set(signs).size !== 1)
+    throw Error('外推底线交叉或重合，请按远左、远右、近右、近左的顺序重新标定');
+  return corners;
 }
 function hint() {
   $('undoPoint').hidden = mode !== 'court' || !marks.length;
