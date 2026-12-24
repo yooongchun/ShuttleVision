@@ -76,6 +76,19 @@ class Paths(unittest.TestCase):
             exe.write_bytes(b"")
             self.assertEqual(paths.bundled_runtime(root), exe)
 
+    def test_model_download_creates_missing_parent_directories(self):
+        from shuttle.setup import fetch_models
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "payload.bin"
+            source.write_bytes(b"model-bytes")
+            dest = root / "models" / "nested" / "dir" / "weight.onnx"
+            url = source.as_uri()
+            self.assertTrue(fetch_models._download(url, dest, sha=paths.sha256_file(source)))
+            self.assertEqual(dest.read_bytes(), b"model-bytes")
+            self.assertFalse(dest.with_suffix(".onnx.part").exists())
+
 
 class Playback(unittest.TestCase):
     def setUp(self):

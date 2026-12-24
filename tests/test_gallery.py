@@ -186,9 +186,16 @@ class ScanAndApi(unittest.TestCase):
         self.assertFalse((self.data / "gallery" / "thumbs" / (old["id"] + ".jpg")).exists())
 
         # Removing an unknown folder is rejected.
-        status, _, body = self.request("/api/gallery/folders/remove", "POST", json.dumps({"path": str(media)}))
+        status, _, body = self.request("/api/gallery/folders/remove", "POST",
+                                       json.dumps({"path": str(self.root / "not-registered")}))
         self.assertEqual(status, 400)
         self.assertIn("不在列表", json.loads(body)["error"])
+
+        # Removing the registered folder succeeds even when given an equivalent path form.
+        status, _, body = self.request("/api/gallery/folders/remove", "POST",
+                                       json.dumps({"path": str(media)}))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["folders"], [])
 
     def test_projects_are_matched_and_unlinked_listed(self):
         media = self.root / "media"

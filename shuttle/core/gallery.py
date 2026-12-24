@@ -454,6 +454,15 @@ def add_folder(raw):
 def remove_folder(raw):
     if not isinstance(raw, str) or not raw:
         raise ValueError("文件夹参数无效")
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    try:
+        target = Path(raw).expanduser()
+        if target.is_absolute():
+            raw = str(target.resolve())
+    except OSError:
+        pass
     store = _store()
     removed = False
     with store.lock:

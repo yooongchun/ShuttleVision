@@ -66,6 +66,7 @@ def _download(url, dest, sha=None, report=lambda s: None):
     if dest.is_file() and (sha is None or _sha256(dest) == sha):
         report(f"已存在: {dest.name}")
         return True
+    dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     report(f"下载 {dest.name} ...")
     req = urllib.request.Request(url, headers=_UA)
@@ -138,6 +139,7 @@ def _download_drive(file_id, dest, report=lambda s: None):
         )
         url = base + (f"&confirm={urllib.parse.quote(m.group(1).decode())}" if m else "")
     tmp = dest.with_suffix(dest.suffix + ".part")
+    dest.parent.mkdir(parents=True, exist_ok=True)
     report(f"下载 {dest.name} ...")
     try:
         with opener.open(url, timeout=60) as resp, tmp.open("wb") as out:
