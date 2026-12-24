@@ -97,6 +97,8 @@ class ScanAndApi(unittest.TestCase):
         write(media / "2026-12-12" / "clip.m4v")
         write(media / "2026-12-12" / "notes.txt")
         write(media / ".hidden" / "secret.mp4")
+        write(media / "._clip.m4v")
+        write(media / ".draft.mp4")
         write(media / "empty.mp4", b"")
         write(media / "sample.mkv")
 

@@ -753,8 +753,8 @@ class Handler(BaseHTTPRequestHandler):
                 quality = self.headers.get("X-Quality", "proxy")
                 if quality not in v.QUALITY:
                     raise ValueError("未知画质选项")
-                if not 32 < n < 20 * 1024**3:
-                    raise ValueError("仅支持 20 GB 以内的 MP4 文件")
+                if not 32 < n < gallery.MAX_BYTES:
+                    raise ValueError(f"仅支持 {gallery.MAX_BYTES // 1024**3} GB 以内的 MP4 文件")
                 name = unquote(self.headers.get("X-Name", "match.mp4"))[:250]
                 d = v.DATA / uuid.uuid4().hex
                 d.mkdir()
@@ -802,8 +802,8 @@ class Handler(BaseHTTPRequestHandler):
                 if src.suffix.lower() not in gallery.VIDEO_EXT:
                     raise ValueError("仅支持 MP4 / MOV / M4V 文件")
                 size = src.stat().st_size
-                if not 32 < size < 20 * 1024**3:
-                    raise ValueError("仅支持 20 GB 以内的视频文件")
+                if not 32 < size < gallery.MAX_BYTES:
+                    raise ValueError(f"仅支持 {gallery.MAX_BYTES // 1024**3} GB 以内的视频文件")
                 try:
                     with src.open("rb") as stream:
                         stream.read(1)

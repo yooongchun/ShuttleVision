@@ -22,7 +22,7 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 EXPORT_LABEL = "MP4 / MOV / M4V"
 MAX_FILES = 5000
 MAX_DEPTH = 12
-MAX_BYTES = 20 * 1024**3
+MAX_BYTES = 50 * 1024**3
 THUMB_WIDTH = 480
 SKIP_DIRS = {"$recycle.bin", "system volume information", "node_modules"}
 ID_RE = re.compile(r"[0-9a-f]{20}")
@@ -345,6 +345,8 @@ def _walk_folder(root_path):
         for name in files:
             if len(found) >= MAX_FILES:
                 return found, True
+            if _is_hidden(name):
+                continue
             if Path(name).suffix.lower() not in VIDEO_EXT:
                 continue
             full = Path(base) / name
@@ -722,7 +724,7 @@ def import_video(raw_path, *, start_import, progress_lookup=None):
         raise ValueError("请先将视频所在文件夹添加到画廊")
     size = src.stat().st_size
     if size <= 32 or size >= MAX_BYTES:
-        raise ValueError("仅支持 20 GB 以内的视频文件")
+        raise ValueError(f"仅支持 {MAX_BYTES // 1024**3} GB 以内的视频文件")
     key = _key(src)
     for project in _project_summaries():
         source = project.get("sourcePath")

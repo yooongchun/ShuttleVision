@@ -109,7 +109,7 @@
       return { cls: 'is-progress', text: it.progress?.text || '等待分析', live: true };
     }
     if (it.error) return { cls: 'is-error', text: it.error };
-    if (it.tooLarge) return { cls: 'is-error', text: '超过 20 GB，无法导入分析' };
+    if (it.tooLarge) return { cls: 'is-error', text: '超过 50 GB，无法导入分析' };
     if (it.probeError) return { cls: 'is-error', text: it.probeError };
     if (Number.isFinite(it.duration)) return { cls: '', text: `${it.width || '?'}×${it.height || '?'} · ${fpsText(it)}` };
     return { cls: '', text: '正在读取视频信息…' };
@@ -218,7 +218,7 @@
         <span class="gBtnRunning">后台分析中</span>`;
     } else {
       const disabled = canImport(it) ? '' : 'disabled';
-      const title = it.tooLarge ? '超过 20 GB，无法导入' : it.probeError ? it.probeError : '';
+      const title = it.tooLarge ? '超过 50 GB，无法导入' : it.probeError ? it.probeError : '';
       actions = `<button type="button" class="gBtnGhost" data-act="preview">预览</button>
         <button type="button" class="gBtnLime" data-act="import" ${disabled} title="${esc(title)}">导入分析</button>`;
     }
@@ -493,7 +493,7 @@
   async function importItem(it) {
     if (!it || state.importing.has(it.path)) return;
     if (!canImport(it)) {
-      return notify(it.tooLarge ? '超过 20 GB，无法导入分析' : it.probeError || '该视频暂不支持导入');
+      return notify(it.tooLarge ? '超过 50 GB，无法导入分析' : it.probeError || '该视频暂不支持导入');
     }
     state.importing.add(it.path);
     try {
@@ -610,7 +610,7 @@
       action.disabled = !canImport(it);
       action.dataset.act = 'import';
       fallbackAction.textContent = '导入并分析';
-      if (!canImport(it)) action.title = it.tooLarge ? '超过 20 GB，无法导入' : it.probeError || '';
+      if (!canImport(it)) action.title = it.tooLarge ? '超过 50 GB，无法导入' : it.probeError || '';
     }
   }
 
