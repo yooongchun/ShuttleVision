@@ -68,14 +68,14 @@
     return current;
   }
 
-  async function exportCurrent(denoise = false) {
+  async function exportCurrent(denoise = false, avatar = null) {
     if (!current) throw Error('请先选择合集');
     const api = apiBase();
     if (!api) throw Error('接口不可用');
     await save();
     await api(
       'api/collections/' + encodeURIComponent(current.id) + '/export',
-      JSON.stringify({ overlay: true, denoise: Boolean(denoise) }),
+      JSON.stringify({ overlay: true, denoise: Boolean(denoise), avatar: avatar || null }),
       { 'Content-Type': 'application/json' },
     );
     return '/' + current.id + '/highlight.mp4';
@@ -241,10 +241,11 @@
     $c('collectionExport')?.addEventListener('click', async () => {
       const button = $c('collectionExport');
       const denoise = Boolean($c('collectionDenoise')?.checked);
+      const avatar = $c('collectionAvatar')?.checked ? 'far' : null;
       try {
         if (button) button.disabled = true;
         if (typeof busy === 'function') busy(denoise ? '正在导出合集视频 · 音频降噪…' : '正在导出合集视频…');
-        const href = await exportCurrent(denoise);
+        const href = await exportCurrent(denoise, avatar);
         location.href = href;
       } catch (err) {
         notifyBase(err.message || String(err));

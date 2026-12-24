@@ -134,6 +134,7 @@ async function load(target) {
   denoiseActive = false;
   denoiseOriginal = false;
   undo = [];
+  resetAvatar();
   $('library').value = id;
   resetCourt();
   setReplaySource(false);
@@ -327,7 +328,7 @@ function replayLayers() {
   if (pose && active('speedTag')) layers.push('cards');
   if (pose && active('heatToggle')) layers.push('retain');
   if (pose && data.floor && active('movementHeat')) layers.push('footheat');
-  return { layers, player: 'all' };
+  return { layers, player: 'all', avatar: pose && avatarOn ? avatarScope : null };
 }
 function setExportLayer(config, name, enabled) {
   const layers = (config.layers || []).filter((layer) => layer !== name);
@@ -341,6 +342,8 @@ $('export').onclick = () => {
   const bonesEnabled = bonesAvailable && active('bones');
   const footHeatAvailable = Boolean(pose && data.floor);
   const footHeatEnabled = footHeatAvailable && active('movementHeat');
+  const avatarAvailable = Boolean(pose);
+  const avatarEnabled = avatarAvailable && avatarOn;
   const duration = rows().reduce((sum, _, i) => {
     const [start, end] = clipBounds(i);
     return sum + end - start;
@@ -353,6 +356,12 @@ $('export').onclick = () => {
       ${bonesAvailable ? '' : '<p>尚未完成与当前标定一致的姿态分析，无法导出人体骨架。</p>'}
       <label>移动热力图<input id="exportFootHeat" type="checkbox" ${footHeatEnabled ? 'checked' : ''} ${footHeatAvailable ? '' : 'disabled'} /></label>
       ${footHeatAvailable ? '' : '<p>需先标定球场并完成姿态分析，才能导出移动热力图。</p>'}
+      <label>卡通头像打码<input id="exportAvatar" type="checkbox" ${avatarEnabled ? 'checked' : ''} ${avatarAvailable ? '' : 'disabled'} /></label>
+      <label>打码范围<select id="exportAvatarScope" ${avatarAvailable ? '' : 'disabled'}>
+        <option value="far" ${avatarScope === 'far' ? 'selected' : ''}>仅远端球员</option>
+        <option value="all" ${avatarScope === 'all' ? 'selected' : ''}>全部已追踪球员</option>
+      </select></label>
+      ${avatarAvailable ? '' : '<p>需先完成与当前标定一致的姿态分析，才能导出卡通头像打码。</p>'}
       <label>音频降噪<input id="exportDenoise" type="checkbox" ${denoiseActive ? 'checked' : ''} /></label>
     </div>`;
   initFollowExport();
@@ -364,6 +373,8 @@ $('export').onclick = () => {
     setExportLayer(config, 'footheat', footHeatAvailable && Boolean($('exportFootHeat')?.checked));
     config.denoise = Boolean($('exportDenoise')?.checked);
     if ($('exportView').value) config.follow = $('exportView').value;
+    const avatarScopeValue = $('exportAvatarScope')?.value === 'all' ? 'all' : 'far';
+    config.avatar = avatarAvailable && $('exportAvatar')?.checked ? avatarScopeValue : null;
     run(async () => {
       busy(config.denoise ? '正在导出复盘视频 · 音频降噪…' : '正在导出复盘视频…');
       await api(id + '/render', JSON.stringify(config), { 'X-Selected': '1' });
@@ -452,6 +463,7 @@ $('followView').onchange = syncFollow;
 function refresh() {
   syncPose();
   syncFollow();
+  syncAvatarControls();
   flowControls();
   pointMap = new Map(data.points.map((p) => [p[0], p]));
   spaceMap = new Map(data.xyz.map((p) => [p[0], p.slice(1)]));
@@ -635,6 +647,7 @@ function draw(f, r) {
   };
   drawPaths2D(c, f, r);
   drawPlayers2D(c, f);
+  drawAvatars2D(c, f);
   if (active('tail')) {
     let prev = null;
     const tail = shuttleTail();
@@ -852,6 +865,7 @@ document.onkeydown = (e) => {
 new ResizeObserver(() => (dirty = true)).observe(overlay);
 new ResizeObserver(() => (dirty = true)).observe(arena);
 initPlayers();
+initAvatar();
 initFootHeat();
 initFlow();
 window.app = {

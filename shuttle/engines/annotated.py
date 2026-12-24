@@ -4,6 +4,7 @@ import subprocess
 import math
 from ..core import media, vision as v
 from ..core.vision import cv, np, nframes
+from . import avatar as avatars
 
 
 class Pen:
@@ -376,7 +377,7 @@ def _crop(img, window, height, output):
 
 def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
            *, first=0, stop=None, index=None, denoise=False, audio_rate=None,
-           windows=None, view=None):
+           windows=None, view=None, avatar=None):
     """Render just one selected interval, keeping absolute frame indices."""
     w, h = media.size(info, src)
     w, h = w - w % 2, h - h % 2
@@ -389,6 +390,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
         output = output_size(output, view)
     original = media.Original(src, fps, w, h, round(info["duration"] * fps))
     points = {p[0]: p for p in info["points"]}
+    avatar_boxes = avatar or {}
     layers = info.get("layers", ["ball", "retain", "cards"])
     rows = info["rallies"]
     history = [[[]] for _ in floors] if "retain" in layers else None
@@ -452,11 +454,14 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
     with original.frames(first, stop) as frames, subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         for f, raw in enumerate(frames, first):
             img = raw.copy()
+            boxes = avatar_boxes.get(f)
+            if boxes:
+                avatars.draw(img, boxes)
             if index is None:
                 while idx + 1 < len(rows) and f >= rows[idx + 1]["start"] * fps:
                     idx += 1
             r = rows[idx]
-            land = r["land"]
+            land = r.get("land")
             at = land[0] if land else math.ceil(r["end"] * fps) - 1
             if r["start"] * fps <= f < r["end"] * fps:
                 pen = Pen(img)
@@ -484,7 +489,7 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
                     p = tuple(round(x) for x in land[1:])
                     pen.circle(p, 19, (100, 255, 225), 3)
                     pen.text(
-                        "LAND" if r["verified"] else "LAND?",
+                        "LAND" if r.get("verified") else "LAND?",
                         (p[0] - 28, p[1] - 28),
                         0.55,
                         (255, 255, 255),

@@ -301,18 +301,43 @@ def _overlay_context(d, info, a, player, raw=None):
     return launches, tracks, floors
 
 
+def _avatar_boxes(d, info, scope):
+    """Resolve cartoon-avatar boxes for a project, or raise if pose is missing/stale."""
+    from .engines import avatar as avatar_engine
+
+    scope = avatar_engine.normalize_scope(scope)
+    if scope is None:
+        return None
+    pose = load_pose(d, info)
+    if (
+        not pose
+        or not pose.get("tracks")
+        or pose.get("doubles", False) != bool(info.get("doubles"))
+        or pose.get("corners") != info.get("corners")
+        or pose.get("camera", []) != info.get("camera", [])
+    ):
+        raise ValueError("请先完成与当前标定一致的运动员姿态分析，再启用卡通头像打码")
+    boxes = avatar_engine.plan(pose, scope, info["fps"])
+    if not boxes:
+        raise ValueError("当前姿态结果中没有可打码的头部位置")
+    return boxes
+
+
 def _encode_part(src, dest, info, start, end, *, overlay, quality,
                  launches=(), tracks=(), floors=(), index=0, denoise=False,
-                 audio_rate=None, windows=None, view=None):
+                 audio_rate=None, windows=None, view=None, avatar=None):
     fps = info["fps"]
     first, stop = round(start * fps), round(end * fps)
     stop = max(first + 1, stop)
-    if overlay:
+    if overlay or avatar:
         from .engines.annotated import encode
 
-        encode(src, dest, info, launches, tracks, floors, quality["overlay"],
+        render_info = info if overlay else {**info, "layers": []}
+        encode(src, dest, render_info, launches, tracks, floors,
+               quality["overlay" if overlay else "export"],
                first=first, stop=stop, index=index, denoise=denoise,
-               audio_rate=audio_rate, windows=windows, view=view)
+               audio_rate=audio_rate, windows=windows if overlay else None,
+               view=view if overlay else None, avatar=avatar)
         return (stop - first) / fps
     args, filters = media.video_input(src, fps, first, stop)
     audio = media.audio_filters(info, first / fps, stop / fps, denoise=denoise)
@@ -341,9 +366,10 @@ def _concat_clips(d, manifest, target):
 
 
 def export(d, overlay=False, selected_only=False, layers=None, player="all",
-           denoise=None, follow=None):
+           denoise=None, follow=None, avatar=None):
     info = load(d)
     a = workflow.active(info) if selected_only else info
+    boxes = _avatar_boxes(d, info, avatar) if avatar is not None else None
     raw = paths = None
     if follow is not None:
         from .engines.follow_camera import plan
@@ -376,7 +402,7 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all",
                 src, name, a, start, end, overlay=overlay, quality=quality,
                 launches=launches, tracks=tracks, floors=floors, index=i,
                 windows=paths[i]["windows"] if paths else None, view=follow,
-                denoise=bool(a.get("audio_denoise")),
+                denoise=bool(a.get("audio_denoise")), avatar=boxes,
             )
             manifest.append(f"file {name.name}\nduration {duration:.9f}\n")
         _concat_clips(d, manifest, target)
@@ -385,7 +411,7 @@ def export(d, overlay=False, selected_only=False, layers=None, player="all",
             p.unlink(missing_ok=True)
 
 
-def export_collection(d, overlay=False, layers=None, denoise=None):
+def export_collection(d, overlay=False, layers=None, denoise=None, avatar=None):
     col = collection.load_collection(d)
     if not col or not col["items"]:
         raise ValueError("合集为空")
@@ -425,10 +451,11 @@ def export_collection(d, overlay=False, layers=None, denoise=None):
             launches, tracks, floors = (
                 _overlay_context(project_dir, info, a, "all") if overlay else ((), (), ())
             )
+            boxes = _avatar_boxes(project_dir, info, avatar) if avatar is not None else None
             duration = _encode_part(
                 src, name, a, start, end, overlay=overlay, quality=quality,
                 launches=launches, tracks=tracks, floors=floors, index=0,
-                denoise=bool(a.get("audio_denoise")), audio_rate=48000,
+                denoise=bool(a.get("audio_denoise")), audio_rate=48000, avatar=boxes,
             )
             manifest.append(f"file {name.name}\nduration {duration:.9f}\n")
         _concat_clips(d, manifest, target)
@@ -659,6 +686,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/js/collection.js",
                 "/js/court.js",
                 "/js/players.js",
+                "/js/avatar.js",
                 "/js/follow.js",
                 "/js/footheat.js",
                 "/js/workflow.js",
@@ -843,7 +871,8 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     export_collection(cd, overlay=bool(config.get("overlay", True)),
                                       layers=config.get("layers"),
-                                      denoise=config.get("denoise"))
+                                      denoise=config.get("denoise"),
+                                      avatar=config.get("avatar"))
                 return self.send(True)
             m = re.fullmatch(
                 r"/(sample|[0-9a-f]{32})/(status|video\.mp4|source\.mp4|video-denoised\.mp4|source-denoised\.mp4|audio-denoise|rallies\.mp4|highlight\.mp4|analysis|edit|export|selection|workflow|infer|thumb|render|players|follow|insights|clips\.mp4)",
@@ -959,7 +988,8 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1",
                            layers=config.get("layers"), player=config.get("player", "all"),
-                           denoise=config.get("denoise"), follow=config.get("follow"))
+                           denoise=config.get("denoise"), follow=config.get("follow"),
+                           avatar=config.get("avatar"))
                 return self.send(True)
             self.send_error(405)
         except (ConnectionError, BrokenPipeError):

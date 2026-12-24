@@ -117,6 +117,7 @@ async function goStep(target, confirm = false) {
   if (from < 4 && target >= 4) rawPose = await api(id + '/players');
   await configureFlow({ step: target, confirm, revision: data.workflow.revision });
   undo = [];
+  avatarPlanState = null;
   showStep(from < 3);
   window.scrollTo(0, 0);
 }
@@ -151,6 +152,7 @@ function inferSelection(kind, single = false) {
     data = await api(id + '/analysis');
     rawPose = step() >= 4 ? await api(id + '/players') : null;
     undo = [];
+    avatarPlanState = null;
     showStep();
     notify('已保存分析结果');
   });
@@ -194,6 +196,7 @@ function editIdentities(focusSlot = null) {
       await configureFlow({ names, focus: null, uid: current().uid, order, following: $('applyNext').checked });
       rawPose = await api(id + '/players');
       undo = [];
+      avatarPlanState = null;
       showStep();
     });
   };

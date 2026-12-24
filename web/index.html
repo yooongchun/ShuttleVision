@@ -174,6 +174,11 @@
                     <button type="button" id="heatToggle" class="toolToggle" aria-pressed="false" title="本回合截至当前帧的移动轨迹">移动轨迹</button>
                     <button type="button" id="movementHeat" class="toolToggle" aria-pressed="false" title="在实拍画面叠加本回合人物移动轨迹热力图">移动热力图</button>
                   </div>
+                  <button type="button" id="avatarToggle" class="toolToggle" aria-pressed="false" title="用卡通头像遮挡已追踪球员的脸部">卡通头像打码</button>
+                  <select id="avatarScope" aria-label="卡通头像打码范围" title="选择打码范围">
+                    <option value="far">仅远端球员</option>
+                    <option value="all">全部已追踪球员</option>
+                  </select>
                 </div>
                 <select id="followView" aria-label="近场跟拍视角" title="单打近场跟拍 · 横屏会按全身动作自动留白" hidden>
                   <option value="">原始视角</option>
@@ -394,6 +399,7 @@
       <div id="collectionEmpty" class="sel-empty" hidden>当前合集还没有回合。请先到某个项目的「回合筛选」页，勾选回合并点击「加入合集」。</div>
       <div class="collectionActions">
         <label class="sel-denoise-opt"><input type="checkbox" id="collectionDenoise" /> 音频降噪</label>
+        <label class="sel-denoise-opt"><input type="checkbox" id="collectionAvatar" /> 卡通头像打码</label>
         <div class="space"></div>
         <button type="button" id="collectionSave">保存合集</button>
         <button type="button" id="collectionExport" class="lime">导出合集视频</button>
@@ -456,6 +462,7 @@
     <div id="toast" role="status" hidden></div>
     <script src="/js/court.js"></script>
     <script src="/js/players.js"></script>
+    <script src="/js/avatar.js"></script>
     <script src="/js/follow.js"></script>
     <script src="/js/footheat.js"></script>
     <script src="/js/insights.js"></script>
