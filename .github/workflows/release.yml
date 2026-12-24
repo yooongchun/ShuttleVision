@@ -42,10 +42,29 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then launcher="./Start.cmd"; else launcher="./start.sh"; fi
           "$launcher" --setup
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version="$INPUT_VERSION"
+          if [ -z "$version" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$version" ]; then
+            version="$(python -c 'import sys; sys.path.insert(0, "."); from shuttle import __version__; print(__version__)')"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; then
+            echo "版本号格式无效，应为数字加点，例如 1.0.1: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ShuttleVision version: $version"
       - name: Build portable package
         shell: bash
         run: |
-          python -I scripts/build_portable.py --platform "${{ matrix.platform }}" --out dist
+          python -I scripts/build_portable.py --platform "${{ matrix.platform }}" --version "${{ steps.version.outputs.version }}" --out dist
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -58,13 +77,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
-            version="${{ inputs.version }}"
-          fi
+          version="${{ steps.version.outputs.version }}"
           tag="v$version"
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --title "ShuttleVision $version" \
-              --notes "Self-contained desktop packages: download, extract and launch. No Python or network required."
+              --notes "Self-contained desktop packages: download, extract and launch. No Python or network required." \
+              || gh release view "$tag" >/dev/null 2>&1
           fi
           gh release upload "$tag" dist/ShuttleVision-* --clobber
