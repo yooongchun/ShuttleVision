@@ -441,7 +441,10 @@
       </div>
       <h2 id="progressText" aria-live="polite"></h2>
       <progress max="100"></progress>
-      <p>本地处理，请勿关闭启动窗口。</p>
+      <p id="busyNote">本地处理，请勿关闭启动窗口。</p>
+      <div class="busyActions">
+        <button type="button" id="busyWait">后台等待</button>
+      </div>
     </dialog>
     <dialog id="form" class="modal formModal">
       <form method="dialog">

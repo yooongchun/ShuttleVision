@@ -2,6 +2,7 @@
 
 import sys
 import os
+import queue
 import threading
 import webbrowser
 import json
@@ -25,8 +26,105 @@ HOST = f"127.0.0.1:{PORT}"
 status = {}
 active_jobs = {}
 job_lock = threading.Lock()
-lock = threading.Lock()
+# Per-project write locks isolate interactive edits from long-running imports and
+# inference on other projects. Only the short read-modify-write window around
+# analysis.json / players.json is serialized; media encoding and model inference
+# run without holding a lock.
+_project_locks = {}
+_project_work_locks = {}
+_project_locks_guard = threading.Lock()
+# Imports are queued so a batch selected from the gallery does not spawn N
+# concurrent transcodes / full-video classifiers. 2 keeps CPU/disk saturated
+# without freezing the whole machine.
+IMPORT_WORKERS = 2
+_import_queue = queue.Queue()
+_import_workers_lock = threading.Lock()
+_import_workers_started = False
+_import_state_lock = threading.Lock()
+_pending_imports = set()  # project ids waiting in the import queue
 thumb_slots = threading.Semaphore(2)
+
+
+def project_lock(d):
+    key = d.name if hasattr(d, "name") else str(d)
+    with _project_locks_guard:
+        lock = _project_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _project_locks[key] = lock
+        return lock
+
+
+def project_work_lock(d):
+    """Serialize long media work (export/render/denoise) per project.
+
+    Kept separate from ``project_lock`` so interactive edits on the same project
+    are not blocked for the duration of an export.
+    """
+    key = d.name if hasattr(d, "name") else str(d)
+    with _project_locks_guard:
+        lock = _project_work_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _project_work_locks[key] = lock
+        return lock
+
+
+def _ensure_import_workers():
+    global _import_workers_started
+    if _import_workers_started:
+        return
+    with _import_workers_lock:
+        if _import_workers_started:
+            return
+        _import_workers_started = True
+        for i in range(IMPORT_WORKERS):
+            threading.Thread(target=_import_worker, args=(i,), daemon=True).start()
+
+
+def _import_worker(index):
+    while True:
+        project_id, task = _import_queue.get()
+        with _import_state_lock:
+            _pending_imports.discard(project_id)
+            status[project_id] = dict(percent=1, text="等待分析")
+        try:
+            task()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            _import_queue.task_done()
+
+
+def enqueue_import(project_id, task):
+    """Queue a background import; it starts once a worker slot is free."""
+    _ensure_import_workers()
+    with _import_state_lock:
+        _pending_imports.add(project_id)
+        status[project_id] = dict(percent=0, text="排队中")
+    _import_queue.put((project_id, task))
+
+
+def import_queue_position(project_id):
+    """1-based position of a queued import, or 0 when it is running/unknown."""
+    with _import_queue.mutex:
+        for i, (pid, _) in enumerate(_import_queue.queue):
+            if pid == project_id:
+                return i + 1
+    return 0
+
+
+def sync_import_progress(project_id):
+    """Refresh queue-position text for an import that is still waiting."""
+    with _import_state_lock:
+        if project_id not in _pending_imports:
+            return status.get(project_id)
+        position = import_queue_position(project_id)
+        if position:
+            state = dict(percent=0, text=f"排队中（第 {position} 位）")
+            status[project_id] = state
+            return state
+        return status.get(project_id)
 
 
 def huji_engine_available():
@@ -85,7 +183,7 @@ def analyse_selected(d, job, kind, force):
         status[job] = dict(percent=min(99, p), text=text)
 
     try:
-        with lock:
+        with project_lock(d):
             info = load(d)
             selected = workflow.active(info)["rallies"]
             if not info["workflow"]["confirmed"]:
@@ -102,34 +200,57 @@ def analyse_selected(d, job, kind, force):
                     info["workflow"]["coverage"].pop("tracknet", None)
                 report(60, "复用导入时的球影，拟合已选球路")
                 info["xyz"] = reconstruct_selected(info, info["corners"])
-            else:
-                from .engines import selected_inference
+                coverage = info["workflow"]["coverage"]
+                coverage.setdefault(kind, {}).update({
+                    r["uid"]: [r["start"], r["end"]] for r in info["rallies"] if r["uid"] in processed
+                })
+                v.save(d / "analysis.json", v.review(info))
+                status[job] = dict(percent=100, text="分析完成")
+                return
+        # Model inference can take minutes; never hold a project lock while it runs.
+        from .engines import selected_inference
 
-                info, pose = selected_inference.run(d, info, kind, report, [force] if force else [])
-                if pose is not None:
-                    processed = set(pose["selected"])
-                    file = d / "players.json"
-                    if file.is_file() and len(processed) < len(info["rallies"]):
-                        previous = json.loads(file.read_text(encoding="utf8"))
-                        pose = workflow.merge_pose(info, previous, pose)
-                    v.save(file, pose)
-                else:
-                    processed = set(info["tracking"]["selected"])
-                    report(91, "拟合已选回合三维轨迹")
-                    info["xyz"] = reconstruct_selected(info, info["corners"])
-                    for r in info["rallies"]:
-                        if r["uid"] not in processed or r["verified"] or r.get("manualLand"):
-                            continue
-                        first = max(r["start"], r["end"] - 1.6) * info["fps"]
-                        last = r["end"] * info["fps"]
-                        bounce = next((q for q in reversed(info["bounces"]) if first <= q[0] <= last), None)
-                        if bounce:
-                            r["land"] = bounce[:3]
-            coverage = info["workflow"]["coverage"]
+        info, pose = selected_inference.run(d, info, kind, report, [force] if force else [])
+        with project_lock(d):
+            # Re-read so edits made while inference was running are not overwritten.
+            latest = load(d)
+            if pose is not None:
+                # Recalibrating (or switching singles/doubles) invalidates pose made
+                # against the old court. Discard instead of tagging stale results.
+                if any(latest.get(k) != info.get(k) for k in ("corners", "doubles", "camera")):
+                    raise ValueError("球场标定或比赛类型已更改，请重新分析姿态")
+                processed = set(pose["selected"])
+                file = d / "players.json"
+                if file.is_file() and len(processed) < len(latest["rallies"]):
+                    previous = json.loads(file.read_text(encoding="utf8"))
+                    pose = workflow.merge_pose(latest, previous, pose)
+                v.save(file, pose)
+            else:
+                processed = set(info.get("tracking", {}).get("selected", processed))
+                report(91, "拟合已选回合三维轨迹")
+                latest["points"] = info["points"]
+                if "engine" in info:
+                    latest["engine"] = info["engine"]
+                if "tracking" in info:
+                    latest["tracking"] = info["tracking"]
+                if "baseline" in info:
+                    latest["baseline"] = info["baseline"]
+                if "bounces" in info:
+                    latest["bounces"] = info["bounces"]
+                latest["xyz"] = reconstruct_selected(latest, latest["corners"])
+                for r in latest["rallies"]:
+                    if r["uid"] not in processed or r["verified"] or r.get("manualLand"):
+                        continue
+                    first = max(r["start"], r["end"] - 1.6) * latest["fps"]
+                    last = r["end"] * latest["fps"]
+                    bounce = next((q for q in reversed(latest.get("bounces", [])) if first <= q[0] <= last), None)
+                    if bounce:
+                        r["land"] = bounce[:3]
+            coverage = latest["workflow"]["coverage"]
             coverage.setdefault(kind, {}).update({
-                r["uid"]: [r["start"], r["end"]] for r in info["rallies"] if r["uid"] in processed
+                r["uid"]: [r["start"], r["end"]] for r in latest["rallies"] if r["uid"] in processed
             })
-            v.save(d / "analysis.json", v.review(info))
+            v.save(d / "analysis.json", v.review(latest))
             status[job] = dict(percent=100, text="分析完成")
     except Exception as e:
         traceback.print_exc()
@@ -156,70 +277,73 @@ def analyse(d, name, quality="proxy", *, source=None):
     try:
         if external and quality != "proxy":
             raise ValueError("引用原片导入仅支持智能代理")
-        with lock:
-            if not src.is_file():
-                raise ValueError("找不到要导入的视频文件")
-            fps = v.source_fps(src)
-            report(2, f"{QUALITY_LABEL[quality]} · 读取视频 · {fps:g} fps")
-            sha = sha256_file(src)
-            source_size = media.dimensions(src)
-            if quality == "direct":
-                src.replace(dest)
-            else:
-                report(5, "生成浏览器预览 · 保留帧率")
-                v.normalize(src, dest, fps, quality)
-            report(23, "读取回放参数")
-            scan = v.probe(dest)
+        # Transcoding and full-video rally classification run without a lock so
+        # other projects stay fully interactive (and up to IMPORT_WORKERS imports
+        # can proceed in parallel).
+        if not src.is_file():
+            raise ValueError("找不到要导入的视频文件")
+        fps = v.source_fps(src)
+        report(2, f"{QUALITY_LABEL[quality]} · 读取视频 · {fps:g} fps")
+        sha = sha256_file(src)
+        source_size = media.dimensions(src)
+        if quality == "direct":
+            src.replace(dest)
+        else:
+            report(5, "生成浏览器预览 · 保留帧率")
+            v.normalize(src, dest, fps, quality)
+        report(23, "读取回放参数")
+        scan = v.probe(dest)
 
-            # Rally recognition: Huji play-state classifier first, then RallyCut
-            # (pose + audio), then the existing ball-tracker as last resort.
-            rows = []
-            engine = ""
+        # Rally recognition: Huji play-state classifier first, then RallyCut
+        # (pose + audio), then the existing ball-tracker as last resort.
+        rows = []
+        engine = ""
+        try:
+            from .engines import huji_engine
+
+            def huji_report(t):
+                frac = min(1.0, t / max(1e-6, scan["duration"]))
+                report(23 + int(65 * frac),
+                       f"Huji 比赛状态识别 · {t:.0f} / {scan['duration']:.0f} 秒")
+
+            rows, meta = huji_engine.detect_rallies(dest, scan, progress=huji_report, info=scan)
+            if rows:
+                engine = "huji"
+                scan["huji"] = meta
+        except Exception as exc:
+            print(f"Huji 分类不可用，尝试 RallyCut：{exc}", file=sys.stderr)
+        if not rows:
             try:
-                from .engines import huji_engine
+                from .engines import rallycut_engine
 
-                def huji_report(t):
+                def rc_report(t):
                     frac = min(1.0, t / max(1e-6, scan["duration"]))
                     report(23 + int(65 * frac),
-                           f"Huji 比赛状态识别 · {t:.0f} / {scan['duration']:.0f} 秒")
+                           f"RallyCut 姿态切分 · {t:.0f} / {scan['duration']:.0f} 秒")
 
-                rows, meta = huji_engine.detect_rallies(dest, scan, progress=huji_report, info=scan)
+                rows = rallycut_engine.detect_rallies(dest, scan, progress=rc_report)
                 if rows:
-                    engine = "huji"
-                    scan["huji"] = meta
+                    engine = "rallycut"
             except Exception as exc:
-                print(f"Huji 分类不可用，尝试 RallyCut：{exc}", file=sys.stderr)
-            if not rows:
-                try:
-                    from .engines import rallycut_engine
+                print(f"RallyCut 切分不可用，回退球影切分：{exc}", file=sys.stderr)
+        if not rows:
+            scan = v.detect(dest, report, direct=quality == "direct")
 
-                    def rc_report(t):
-                        frac = min(1.0, t / max(1e-6, scan["duration"]))
-                        report(23 + int(65 * frac),
-                               f"RallyCut 姿态切分 · {t:.0f} / {scan['duration']:.0f} 秒")
-
-                    rows = rallycut_engine.detect_rallies(dest, scan, progress=rc_report)
-                    if rows:
-                        engine = "rallycut"
-                except Exception as exc:
-                    print(f"RallyCut 切分不可用，回退球影切分：{exc}", file=sys.stderr)
-            if not rows:
-                scan = v.detect(dest, report, direct=quality == "direct")
-
-            out = v.finish(scan, name, sha, report, quality)
-            if rows:
-                out["rallies"] = rows
-                out["rallies_engine"] = engine
-            if scan.get("huji"):
-                out["huji"] = scan["huji"]
-            out["sourceSize"] = source_size
-            if quality == "proxy":
-                if external:
-                    out["sourcePath"] = str(src.resolve())
-                else:
-                    src.replace(d / "source.mp4")
+        out = v.finish(scan, name, sha, report, quality)
+        if rows:
+            out["rallies"] = rows
+            out["rallies_engine"] = engine
+        if scan.get("huji"):
+            out["huji"] = scan["huji"]
+        out["sourceSize"] = source_size
+        if quality == "proxy":
+            if external:
+                out["sourcePath"] = str(src.resolve())
+            else:
+                src.replace(d / "source.mp4")
+        with project_lock(d):
             v.save(d / "analysis.json", workflow.prepare(out, new=True))
-            report(100, "回合识别完成")
+        report(100, "回合识别完成")
     except Exception as e:
         traceback.print_exc()
         # This directory was allocated for this upload only. Don't leave multi-GB orphans.
@@ -493,14 +617,16 @@ def collection_list():
     return out
 
 
+def start_import(d, name, quality="proxy", *, source=None):
+    """Queue a background import for an already-allocated project directory."""
+    enqueue_import(d.name, lambda: analyse(d, name, quality, source=source))
+
+
 def start_path_import(src, quality="proxy", project_id=None):
     """Create a project directory for a referenced original and analyse it in the background."""
     d = v.DATA / (project_id or uuid.uuid4().hex)
     d.mkdir()
-    status[d.name] = dict(percent=1, text="等待分析")
-    threading.Thread(
-        target=analyse, args=(d, src.name[:250], quality), kwargs={"source": src}, daemon=True
-    ).start()
+    start_import(d, src.name[:250], quality, source=src)
     return d.name
 
 
@@ -509,6 +635,10 @@ def start_gallery_import(project_id, src):
 
 
 def gallery_snapshot():
+    with _import_state_lock:
+        pending = list(_pending_imports)
+    for key in pending:
+        sync_import_progress(key)
     return gallery.snapshot(progress_lookup=lambda key: status.get(key))
 
 
@@ -635,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
                 original = match[2] == "source-denoised"
                 if original and info.get("quality") != "proxy":
                     return self.send_error(404)
-                with lock:
+                with project_work_lock(d):
                     media.denoised_video(d, info, original=original)
             except Exception:
                 return self.send_error(404)
@@ -770,10 +900,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     src.unlink(missing_ok=True)
                     raise
-                status[d.name] = dict(percent=1, text="等待分析")
-                threading.Thread(
-                    target=analyse, args=(d, name, quality), daemon=True
-                ).start()
+                start_import(d, name, quality)
                 return self.send(d.name)
             if path == "/import-path" and post:
                 if not 0 < n <= 20000:
@@ -812,10 +939,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = src.name[:250]
                 d = v.DATA / uuid.uuid4().hex
                 d.mkdir()
-                status[d.name] = dict(percent=1, text="等待分析")
-                threading.Thread(
-                    target=analyse, args=(d, name, "proxy"), kwargs={"source": src}, daemon=True
-                ).start()
+                start_import(d, name, "proxy", source=src)
                 return self.send(d.name)
             if path == "/api/collections" and not post:
                 return self.send(collection_list())
@@ -868,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
                 cd = v.DATA / cem[1]
                 if not collection.collection_path(cd).is_file():
                     raise ValueError("合集不存在")
-                with lock:
+                with project_work_lock(cd):
                     export_collection(cd, overlay=bool(config.get("overlay", True)),
                                       layers=config.get("layers"),
                                       denoise=config.get("denoise"),
@@ -884,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
             op = m[2]
             if not post:
                 if op == "status":
-                    return self.send(status.get(d.name, dict(percent=-1, text="任务已中断")))
+                    return self.send(sync_import_progress(d.name) or dict(percent=-1, text="任务已中断"))
                 if op == "insights":
                     from .core.analysis import analyse as summarise
 
@@ -906,7 +1030,7 @@ class Handler(BaseHTTPRequestHandler):
                     original = parse_qs(urlsplit(self.path).query).get("original", ["0"])[0] == "1"
                     if original and info.get("quality") != "proxy":
                         raise ValueError("当前项目没有保留原片")
-                    with lock:
+                    with project_work_lock(d):
                         media.denoised_video(d, info, original=original)
                     return self.send(True)
                 if op == "thumb":
@@ -934,7 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
                     original = op == "source-denoised.mp4"
                     if original and info.get("quality") != "proxy":
                         raise ValueError("当前项目没有保留原片")
-                    with lock:
+                    with project_work_lock(d):
                         media.denoised_video(d, info, original=original)
                     return self.file(d / op)
                 if op.endswith(".mp4"):
@@ -946,7 +1070,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.file(d / op)
             elif op in ("selection", "workflow") and 0 < n <= 5000000:
                 patch = json.loads(self.rfile.read(n))
-                with lock:
+                with project_lock(d):
                     info = load(d)
                     if op == "selection":
                         workflow.select(info, patch)
@@ -977,7 +1101,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(job)
             elif op == "edit" and 0 < n <= 5000000:
                 patch = json.loads(self.rfile.read(n))
-                with lock:
+                with project_lock(d):
                     return self.send(edit(d, patch))
             elif op in ("export", "render"):
                 if n > 1024:
@@ -985,7 +1109,7 @@ class Handler(BaseHTTPRequestHandler):
                 config = json.loads(self.rfile.read(n)) if n else {}
                 if isinstance(config, list):
                     config = {"layers": config}
-                with lock:
+                with project_work_lock(d):
                     export(d, op == "render", selected_only=self.headers.get("X-Selected") == "1",
                            layers=config.get("layers"), player=config.get("player", "all"),
                            denoise=config.get("denoise"), follow=config.get("follow"),

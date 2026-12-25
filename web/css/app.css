@@ -1152,6 +1152,25 @@ progress::-moz-progress-bar {
   background: var(--lime);
   border-radius: 99px;
 }
+.busyModal p {
+  margin: 10px 0 0;
+  line-height: 1.6;
+}
+.busyActions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.busyActions button {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line);
+  font-size: 12px;
+}
+.busyActions button:hover {
+  color: var(--ink);
+  background: #172331;
+}
 .formModal form {
   padding-bottom: 22px;
 }

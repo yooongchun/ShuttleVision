@@ -78,9 +78,13 @@
   function fpsText(it) {
     return Number.isFinite(it.fps) ? `${+it.fps.toFixed(3)} fps` : '—';
   }
+  function isQueued(it) {
+    return it.status === 'analyzing' && it.progress && it.progress.percent === 0;
+  }
   function statusBadge(it) {
     if (it.status === 'analyzed') return '<span class="gCardBadge is-analyzed">已分析</span>';
     if (it.status === 'analyzing') {
+      if (isQueued(it)) return `<span class="gCardBadge is-analyzing" data-live-badge="${it.id}">排队中</span>`;
       const pct = Math.round(it.progress?.percent ?? 0);
       return `<span class="gCardBadge is-analyzing" data-live-badge="${it.id}">分析中 ${pct}%</span>`;
     }
@@ -201,7 +205,7 @@
     if (it.status === 'analyzed') classes.push('is-analyzed');
     if (it.status === 'analyzing') classes.push('is-analyzing');
     const progress = it.status === 'analyzing'
-      ? `<div class="gCardProgress"><i data-live-bar="${it.id}" style="width:${Math.max(0, Math.min(100, it.progress?.percent ?? 0))}%"></i></div>`
+      ? `<div class="gCardProgress"><i data-live-bar="${it.id}" style="width:${isQueued(it) ? 0 : Math.max(0, Math.min(100, it.progress?.percent ?? 0))}%"></i></div>`
       : '';
     const thumbInner = src
       ? `<span class="gThumbFallback">${initial}</span><img loading="lazy" alt="" src="${esc(src)}" />`
@@ -215,7 +219,7 @@
         <button type="button" class="gBtnLime" data-act="open">打开复盘</button>`;
     } else if (it.status === 'analyzing') {
       actions = `<button type="button" class="gBtnGhost" data-act="preview">预览</button>
-        <span class="gBtnRunning">后台分析中</span>`;
+        <span class="gBtnRunning">${isQueued(it) ? '等待导入队列' : '后台分析中'}</span>`;
     } else {
       const disabled = canImport(it) ? '' : 'disabled';
       const title = it.tooLarge ? '超过 50 GB，无法导入' : it.probeError ? it.probeError : '';
@@ -367,8 +371,8 @@
       const id = el.getAttribute('data-live-badge');
       const it = byId.get(id);
       if (!it || it.status !== 'analyzing') continue;
-      const pct = Math.round(it.progress?.percent ?? 0);
-      el.textContent = `分析中 ${pct}%`;
+      const pct = isQueued(it) ? 0 : Math.round(it.progress?.percent ?? 0);
+      el.textContent = isQueued(it) ? '排队中' : `分析中 ${pct}%`;
       const bar = galleryView.querySelector(`[data-live-bar="${CSS.escape(id)}"]`);
       if (bar) bar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
       const note = galleryView.querySelector(`[data-live-note="${CSS.escape(id)}"]`);
@@ -577,7 +581,7 @@
     document.getElementById('gPreviewName').textContent = it.name;
     const badgeMap = {
       analyzed: ['is-analyzed', '已分析'],
-      analyzing: ['is-analyzing', `分析中 ${Math.round(it.progress?.percent ?? 0)}%`],
+      analyzing: ['is-analyzing', isQueued(it) ? '排队中' : `分析中 ${Math.round(it.progress?.percent ?? 0)}%`],
       unanalyzed: ['', '未分析'],
     };
     const [badgeCls, badgeText] = badgeMap[it.status] || ['', ''];
@@ -601,10 +605,10 @@
       action.dataset.act = 'open';
       fallbackAction.textContent = '打开复盘';
     } else if (it.status === 'analyzing') {
-      action.textContent = `分析中 ${Math.round(it.progress?.percent ?? 0)}%`;
+      action.textContent = isQueued(it) ? '排队中' : `分析中 ${Math.round(it.progress?.percent ?? 0)}%`;
       action.disabled = true;
       action.dataset.act = '';
-      fallbackAction.textContent = '分析中…';
+      fallbackAction.textContent = isQueued(it) ? '排队中…' : '分析中…';
     } else {
       action.textContent = '导入并分析';
       action.disabled = !canImport(it);

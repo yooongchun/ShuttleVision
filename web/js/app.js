@@ -47,22 +47,36 @@ async function api(url, body, headers = {}) {
   }
   throw Error('请求失败：' + res.status);
 }
+let busyDismissed = false;
 function busy(text, num) {
   video.pause();
   const b = $('busy');
-  if (!b.open) b.showModal();
+  if (!b.open && !busyDismissed) b.showModal();
   $('progressText').textContent = text;
+  $('busyNote').textContent = /排队|等待|保存当前步骤|加载回放/.test(text)
+    ? '后台任务会按顺序处理，通常只需片刻；也可点「后台等待」先返回页面继续操作。'
+    : '本地处理，可点「后台等待」先返回页面；请勿关闭启动窗口。';
   const p = b.querySelector('progress');
   if (num === undefined) p.removeAttribute('value');
   else p.value = num;
 }
-$('busy').oncancel = (e) => e.preventDefault();
+function dismissBusy() {
+  busyDismissed = true;
+  $('busy').close();
+}
+$('busyWait').onclick = dismissBusy;
+$('busy').oncancel = (e) => {
+  e.preventDefault();
+  dismissBusy();
+};
 async function run(task) {
+  busyDismissed = false;
   try {
     await task();
   } catch (e) {
     notify(e.message);
   } finally {
+    busyDismissed = false;
     $('busy').close();
   }
 }
