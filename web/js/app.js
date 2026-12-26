@@ -354,6 +354,8 @@ $('export').onclick = () => {
   const config = replayLayers();
   const bonesAvailable = Boolean(pose);
   const bonesEnabled = bonesAvailable && active('bones');
+  const cardsAvailable = Boolean(pose);
+  const cardsEnabled = cardsAvailable && (active('speedTag') || active('bones'));
   const footHeatAvailable = Boolean(pose && data.floor);
   const footHeatEnabled = footHeatAvailable && active('movementHeat');
   const avatarAvailable = Boolean(pose);
@@ -368,6 +370,8 @@ $('export').onclick = () => {
       <label>导出视角<select id="exportView"></select></label>
       <label>人体骨架<input id="exportBones" type="checkbox" ${bonesEnabled ? 'checked' : ''} ${bonesAvailable ? '' : 'disabled'} /></label>
       ${bonesAvailable ? '' : '<p>尚未完成与当前标定一致的姿态分析，无法导出人体骨架。</p>'}
+      <label>人物标签（名字与球速）<input id="exportCards" type="checkbox" ${cardsEnabled ? 'checked' : ''} ${cardsAvailable ? '' : 'disabled'} /></label>
+      ${cardsAvailable ? '' : '<p>需先完成与当前标定一致的姿态分析，才能导出人物标签。</p>'}
       <label>移动热力图<input id="exportFootHeat" type="checkbox" ${footHeatEnabled ? 'checked' : ''} ${footHeatAvailable ? '' : 'disabled'} /></label>
       ${footHeatAvailable ? '' : '<p>需先标定球场并完成姿态分析，才能导出移动热力图。</p>'}
       <label>卡通头像打码<input id="exportAvatar" type="checkbox" ${avatarEnabled ? 'checked' : ''} ${avatarAvailable ? '' : 'disabled'} /></label>
@@ -385,6 +389,7 @@ $('export').onclick = () => {
     if ($('form').returnValue !== 'apply') return;
     setExportLayer(config, 'bones', bonesAvailable && Boolean($('exportBones')?.checked));
     setExportLayer(config, 'footheat', footHeatAvailable && Boolean($('exportFootHeat')?.checked));
+    setExportLayer(config, 'cards', cardsAvailable && Boolean($('exportCards')?.checked));
     config.denoise = Boolean($('exportDenoise')?.checked);
     if ($('exportView').value) config.follow = $('exportView').value;
     const avatarScopeValue = $('exportAvatarScope')?.value === 'all' ? 'all' : 'far';

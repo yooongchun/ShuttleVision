@@ -482,9 +482,8 @@ def encode(src, dest, info, launches=(), tracks=(), floors=(), crf=15,
                     skeletons(pen, f, tracks)
                 if "ball" in layers:
                     trail(pen, points, f, rally_start, fps)
-                if "cards" in layers or "bones" in layers:
-                    cards(pen, f, rally_start, tracks, launches if "cards" in layers else [],
-                          bool(info.get("doubles")), fps)
+                if "cards" in layers:
+                    cards(pen, f, rally_start, tracks, launches, bool(info.get("doubles")), fps)
                 if "ball" in layers and land and f >= at:
                     p = tuple(round(x) for x in land[1:])
                     pen.circle(p, 19, (100, 255, 225), 3)
